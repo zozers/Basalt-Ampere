@@ -10,6 +10,9 @@
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/quantize_act.hpp"
 #include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
+#include "basalt/models/qwen4exp/decode/lora_hooks.hpp"
+#include "basalt/models/qwen4exp/shape.hpp"
+#include "basalt/kernels/lora_delta.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
@@ -344,6 +347,14 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
             basalt::kernels::moe_hit_grouped_s2_dev(hits->cache_base, hits->d_slot, hits->d_dst, hits->d_count, s.k,
                                                     hits->blob, hits->x_q8, hits->scratch, hits->hit_out, (void*) cs,
                                                     hits->x_scale);
+            // Runtime LoRA: the routed experts' down delta, captured into the token graph: the maximum
+            // grid, the device count, and the expert ids gathered from the router's own on-device list.
+            if (const int64_t sl = basalt::models::qwen4exp::resident_lora_expert_slot(l); sl >= 0)
+                basalt::kernels::lora_delta_experts_epilogue(
+                    basalt::models::qwen4exp::engine_lora_active_slots(), sl, nullptr, s.moe.ids, hits->d_dst,
+                    (int64_t) s.k, (int64_t) s.k, hits->d_count, (const float*) hits->scratch,
+                    (int64_t) basalt::models::qwen4exp::active_shape().ff, hits->hit_out,
+                    (int64_t) basalt::models::qwen4exp::active_shape().embd, hits->n_expert, (void*) cs);
         }
         basalt::kernels::doorbell_wait(s.db->d_flag, s.db->d_seq, (void*) cs);
         // A kernel, not a memcpy node: a copy-engine node splits the driver's submission into extra flushes.

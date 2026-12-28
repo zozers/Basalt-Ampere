@@ -1,5 +1,7 @@
 // src/models/qwen4exp/decode/layer_run.cpp - the QSA layer, the doorbell, a token's embedding and head, the block layers and stage timing.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/models/qwen4exp/decode/lora_hooks.hpp"
+#include "basalt/kernels/lora_delta.hpp"
 #include "layer_internal.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
@@ -258,7 +260,13 @@ try {
 } else {
     s_gemv_q8k_split(b.attn_q8k, p_o.codes, p_o.scales, p_o.offset, out,
                     g.n_head * g.head_dim, g.n_embd, f_o, stream);
-}    return true;}
+}
+    // Runtime LoRA: the o_proj delta (self_attn.o_proj), on the gated attention output - the float the
+    // base's quantized image was taken from.
+    if (const int64_t sl = basalt::models::qwen4exp::resident_lora_dense_slot("self_attn.o_proj", layer); sl >= 0)
+        basalt::kernels::lora_delta_epilogue(basalt::models::qwen4exp::engine_lora_active_slots(), sl,
+                                             b.attn32, nullptr, out, stream);
+    return true;}
 // ================================ THE DOORBELL ================================
 namespace {}
 // namespace

@@ -49,6 +49,13 @@ uint64_t shared_expert_scratch_bytes(int64_t n_ff);
 /// Native down reads the unrounded F32 SwiGLU intermediate directly. No allocation occurs.
 ///
 /// `s_gemv_q8_0_split` serves the Q8_0 half and `s2_gemv_q8` the Q2_0 half.
+/// Where `shared_expert`'s scratch carve puts the up plane: gate at offset 0, up at this byte offset,
+/// both n_ff f32. The fused down projection never materialises silu(gate) * up, but the float planes
+/// persist in the caller's scratch until its next user, so the runtime LoRA down-delta recomputes the
+/// product from them (the same fast silu the kernel itself uses) rather than reaching into the fused path.
+/// ONE definition - `shared_expert.cu`'s carve reads the same helper, so the two cannot drift.
+inline uint64_t shared_expert_up_offset(int64_t n_ff) { return ((uint64_t) n_ff * 4 + 15) & ~15ull; }
+
 void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const SForm& gate_form,
                    const uint8_t* gate_codes, const float* gate_scales, const float* gate_off,
                    const SForm& up_form, const uint8_t* up_codes, const float* up_scales, const float* up_off,

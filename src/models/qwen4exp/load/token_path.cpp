@@ -43,6 +43,7 @@ int token_path(Context& context) {
     void* hit_scratch = nullptr;
     int32_t* d_hit_slot = nullptr;
     int32_t* d_hit_dst = nullptr;
+    int32_t* d_hit_lora_e = nullptr;   ///< each hit's expert id, for the runtime LoRA delta's gather
     uint8_t* d_hit_q8 = nullptr;
     float* d_hit_q8_scale = nullptr;   ///< the fp32 activation scales the CPU path also uses
     float* d_hit_out = nullptr;
@@ -51,6 +52,7 @@ int token_path(Context& context) {
         if (cudaMalloc(&hit_scratch, (size_t) sb) != cudaSuccess ||
             cudaMalloc((void**) &d_hit_slot, (size_t) K * sizeof(int32_t)) != cudaSuccess ||
             cudaMalloc((void**) &d_hit_dst, (size_t) K * sizeof(int32_t)) != cudaSuccess ||
+            cudaMalloc((void**) &d_hit_lora_e, (size_t) K * sizeof(int32_t)) != cudaSuccess ||
             cudaMalloc((void**) &d_hit_q8, (size_t) (g.n_embd / 32) * 34) != cudaSuccess ||
             // the fp32 activation scales.  Without this the GPU's hits use the block's fp16 `d`
             // while the CPU's misses use `ActQ::scale`, which is fp32 - a relative disagreement of up to 2^-11 on
@@ -74,6 +76,8 @@ int token_path(Context& context) {
         drive.d.x_q8_0_hit_scale = d_hit_q8_scale;
         drive.d.d_slot = d_hit_slot;
         drive.d.d_dst = d_hit_dst;
+        drive.d.d_lora_e = d_hit_lora_e;
+        drive.d.h_lora_e.resize((size_t) K);
         drive.d.h_slot.resize((size_t) K);
         cudaEvent_t hit_done = nullptr;
         if (cudaEventCreate(&hit_done) != cudaSuccess) {

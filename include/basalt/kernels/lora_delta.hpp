@@ -44,19 +44,31 @@ inline constexpr uint32_t kLoraSlotExpert = 1u << 1;
 /// the kernels clamp defensively; every adapter in the wild is r <= 64.
 inline constexpr int kLoraDeltaMaxRank = 256;
 
-/// The dense epilogue for one site. No-op when the slot is invalid; otherwise `t = A @ x` (block-reduced,
-/// held in shared memory), then `y[o] += scale * sum_k B[o, k] * t[k]`. One block of 256 threads: the work
-/// is a rank-long dot per output row, so the launch is latency-bound and the machine is not the constraint.
-/// `x` and `y` are the site's own buffers at fixed addresses - the graphs captured those pointers, and the
-/// base matmul's launch precedes this one in the captured stream.
-void lora_delta_epilogue(const LoraSlot* d_slots, int64_t slot, const float* x, float* y, void* stream);
+/// The dense epilogue for one site. No-op when the slot is invalid; otherwise `t = A @ h`, then
+/// `y[o] += scale * sum_k B[o, k] * t[k]`. One block of 256 threads: the work is a rank-long dot per
+/// output row, so the launch is latency-bound and the machine is not the constraint.
+///
+/// `h` is the activation the site's matmul consumed, in FP32: `x` when `x2` is null, else the SwiGLU
+/// product `silu(x) * x2` - the shared expert and the routed experts never materialise that product (their
+/// down projections fuse it), but the float gate/up planes persist in their scratch, so the epilogue
+/// recomputes it with the same fast silu their own kernels use. `x` and `y` are the site's own buffers at
+/// fixed addresses - the graphs captured those pointers, and the base matmul's launch precedes this one in
+/// the captured stream.
+void lora_delta_epilogue(const LoraSlot* d_slots, int64_t slot, const float* x, const float* x2, float* y,
+                         void* stream);
 
-/// The expert epilogue for ONE routed expert of a token: `x`/`y` are that expert's input and output inside
-/// the grouped buffers (`x_stride`/`y_stride` are the per-element strides within the expert's slice, 0 for
-/// a contiguous single-expert buffer), and `n_expert` is the model's expert count - fixed for the engine,
-/// so it may be baked into a captured graph. B is read at PEFT's strided columns, A at the expert's
-/// contiguous rows.
-void lora_delta_expert_epilogue(const LoraSlot* d_slots, int64_t slot, int64_t expert, const float* x, float* y,
-                                int64_t x_stride, int64_t y_stride, int64_t n_expert, void* stream);
+/// The routed experts' down delta for one token's hit list, ONE launch over all hits. No-op when the slot
+/// is invalid. Block `h` handles hit `h`: its expert is `e_ids[h]` when staged, else `ids[dst[h]]`
+/// (gathered from the layer's on-device routed ids); its activation is the SwiGLU product of the hit's
+/// gate/up planes at `x_base + h * 2 * ff` (up plane at `+ ff`); its output row is `out_base + dst[h] * H`
+/// - the hit list's own rows, so the delta lands before the combine sums it in.
+///
+/// `n_hits_dev` selects the count source: null reads the host's `n_hits` (the uncaptured host decode path,
+/// grid = n_hits); non-null reads the device count (the captured token graph launches `grid` blocks - the
+/// maximum - and blocks past the count exit), which is what lets one captured graph serve any hit count.
+void lora_delta_experts_epilogue(const LoraSlot* d_slots, int64_t slot, const int32_t* e_ids,
+                                 const int32_t* ids, const int32_t* dst, int64_t grid, int64_t n_hits_host,
+                                 const int32_t* n_hits_dev, const float* x_base, int64_t ff, float* out_base,
+                                 int64_t H, int64_t n_expert, void* stream);
 
 }  // namespace basalt::kernels

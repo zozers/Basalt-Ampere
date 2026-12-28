@@ -2,6 +2,9 @@
 #include "basalt/core/expert_source.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/models/qwen4exp/decode/expert_dispatch.hpp"
+#include "basalt/models/qwen4exp/decode/lora_hooks.hpp"
+#include "basalt/models/qwen4exp/shape.hpp"
+#include "basalt/kernels/lora_delta.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
@@ -481,6 +484,21 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
         basalt::kernels::moe_hit_grouped_s2(d.cache_base, d.d_slot, d.d_dst, d.n_hits, d.cache_blob,
                 d.x_q8_0_hit, d.hit_scratch, d.hit_out, cs, d.x_q8_0_hit_scale);
         d.hit_pending = true;
+        // Runtime LoRA: the routed experts' down delta, one launch over this layer's hits. Hit h's expert
+        // is ids[dst[h]] - staged here from the decision's own ids, because this path has no on-device
+        // copy of them; the activation is the hit's gate/up planes in the scratch the down kernel just
+        // read. Gated host-side: an adapter without expert deltas for this layer costs nothing here.
+        if (const int64_t sl = basalt::models::qwen4exp::resident_lora_expert_slot(d.layers); sl >= 0) {
+            for (int64_t hh = 0; hh < d.n_hits; ++hh) d.h_lora_e[(size_t) hh] = ids[d.h_dst[(size_t) hh]];
+            if (cudaMemcpyAsync(d.d_lora_e, d.h_lora_e.data(), (size_t) d.n_hits * sizeof(int32_t),
+                                cudaMemcpyHostToDevice, cs) == cudaSuccess) {
+                basalt::kernels::lora_delta_experts_epilogue(
+                    basalt::models::qwen4exp::engine_lora_active_slots(), sl, d.d_lora_e, nullptr, d.d_dst,
+                    d.n_hits, d.n_hits, nullptr, (const float*) d.hit_scratch,
+                    (int64_t) basalt::models::qwen4exp::active_shape().ff, d.hit_out,
+                    (int64_t) basalt::models::qwen4exp::active_shape().embd, d.n_expert, cs);
+            }
+        }
         if (d.hit_done != nullptr) {
             cudaEventRecord((cudaEvent_t) d.hit_done, cs);
             // ONE driver entry here: if the work was waiting for the host to enter the driver, this is what lets it

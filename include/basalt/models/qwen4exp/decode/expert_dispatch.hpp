@@ -62,6 +62,11 @@ struct ExpertDispatch {
     float* x_q8_0_hit_scale = nullptr;
     int32_t* d_slot = nullptr;             ///< device, K entries
     int32_t* d_dst = nullptr;              ///< device, K entries
+    /// The runtime LoRA delta's expert-id staging: hit h's expert, staged beside the hit list and read by
+    /// the delta kernel (the host path has no on-device copy of this layer's ids; the token graph gathers
+    /// them from the router's own). Sized at session setup like h_slot/h_dst.
+    int32_t* d_lora_e = nullptr;           ///< device, K entries
+    std::vector<int32_t> h_lora_e;         ///< host staging
     std::vector<int32_t> h_slot, h_dst;    ///< host staging, sized at session setup
     /// **PER ROUTER INDEX, DECIDED IN `Launch` AND CONSUMED BY THE POOL.**  The two callbacks share it
     /// so the decision is made exactly once, on this layer's ids, and neither side can re-decide it.

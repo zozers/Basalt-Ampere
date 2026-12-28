@@ -12,6 +12,7 @@
 #include "lora_internal.hpp"
 #include "lora_runtime.hpp"
 #include "lora_runtime_plan.hpp"
+#include "basalt/models/qwen4exp/decode/lora_hooks.hpp"
 #include "basalt/core/conversation_store.hpp"
 #include <cuda_runtime.h>
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
@@ -369,6 +370,12 @@ int weights(Context& context) {
                 basalt::log::error("basalt generate", "%s", perr.c_str());
                 return 1;
             }
+            // Coverage: the decode epilogue hooks three dense rules and the expert site; an adapter targeting
+            // any other mapped module would start with a silently inert delta. Refuse before the load runs.
+            if (lora_runtime_plan::runtime_lora_unhooked_targets(pre, perr)) {
+                basalt::log::error("basalt generate", "%s", perr.c_str());
+                return 1;
+            }
         }
         // Like v1's merge, placement runs after place_start through `after`, whose steps stop the start on failure.
         // The alias is the request-facing name until --lora-modules names them per adapter.
@@ -385,7 +392,22 @@ int weights(Context& context) {
                 return false;
             }
             resident.file_hash = basalt::core::conversation_store_hash(consumed.data(), consumed.size(), 2);
+            // The engine's fixed active slot buffer: its address is what every captured graph bakes, and the
+            // resident adapter's table is copied into it (an adapter switch is that copy, never a re-capture).
+            void* d_active = nullptr;
+            const uint64_t act_bytes =
+                resident.image.slots.size() * sizeof(lora_runtime_plan::RuntimeLoraSlot);
+            if (cudaMalloc(&d_active, (size_t) act_bytes) != cudaSuccess) {
+                e = "the runtime adapter could not allocate the engine's active slot table";
+                free_runtime_lora(resident);
+                return false;
+            }
             place_resident_lora(std::move(resident));
+            set_engine_lora_active_slots(static_cast<const lora_runtime_plan::RuntimeLoraSlot*>(d_active));
+            if (!activate_runtime_lora(d_active, resident_lora_slot(), e)) {
+                set_engine_lora_active_slots(nullptr);
+                return false;
+            }
             return true;
         });
     }

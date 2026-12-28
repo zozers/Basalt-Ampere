@@ -1,4 +1,6 @@
 // src/models/qwen4exp/decode/layer_ops.cpp - the GDN and MoE layer operations and the quantized projection dispatch.
+#include "basalt/models/qwen4exp/decode/lora_hooks.hpp"
+#include "basalt/kernels/lora_delta.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "layer_internal.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
@@ -165,7 +167,15 @@ st_begin(layer, 15, stream);
     if (!w_out->native_data) {
         quantize_q8_K(b.y, b.y_q8k, g.ssm_value_dim, stream);
         quantize_q8_0(b.y, b.y_q8_0, g.ssm_value_dim, stream);
-    }    if (!gemv_quantized(*w_out, p_out, f_out, b.y_q8_0, b.y_q8k, out, g.ssm_value_dim, g.n_embd,                        v.name("ssm_out.weight"), stream, err, b.y)) return false;    st_end(layer, 15, stream);    return true;}
+    }    if (!gemv_quantized(*w_out, p_out, f_out, b.y_q8_0, b.y_q8k, out, g.ssm_value_dim, g.n_embd,                        v.name("ssm_out.weight"), stream, err, b.y)) return false;    st_end(layer, 15, stream);
+    // Runtime LoRA: the ssm_out delta (linear_attn.out_proj), an FP32 epilogue on the float the base's
+    // quantized images came from - the delta IS the adapter's contribution, so it reads the unrounded
+    // activation. Gated host-side: no adapter, or no delta here, and nothing is launched.
+    if (const int64_t sl = basalt::models::qwen4exp::resident_lora_dense_slot("linear_attn.out_proj", layer);
+        sl >= 0)
+        basalt::kernels::lora_delta_epilogue(basalt::models::qwen4exp::engine_lora_active_slots(), sl, b.y,
+                                             nullptr, out, stream);
+    return true;}
 // ================================ the MoE block ================================
 uint64_t moe_buffers_bytes(const ModelGeometry& g, int64_t k) {    const uint64_t parts[] = {        (uint64_t) g.n_embd * 2,
 // x_bf16
@@ -244,6 +254,18 @@ if (!w_sgate->native_data || !w_sup->native_data) {
     } catch (const std::exception& error) {
         err = v.name("shared_expert") + ": " + error.what();
         return false;
+    }
+    // Runtime LoRA: the shared expert's down delta. The fused kernel never materialises silu(gate) * up,
+    // but the float planes persist in the scratch at the offsets shared_expert.hpp publishes; the epilogue
+    // recomputes the product from them with the kernel's own fast silu.
+    if (const int64_t sl =
+            basalt::models::qwen4exp::resident_lora_dense_slot("mlp.shared_expert.down_proj", layer);
+        sl >= 0) {
+        uint8_t* sp = (uint8_t*) b.sh_scratch;
+        basalt::kernels::lora_delta_epilogue(basalt::models::qwen4exp::engine_lora_active_slots(), sl,
+                                             (float*) sp,
+                                             (float*) (sp + basalt::kernels::shared_expert_up_offset(g.n_ff)),
+                                             b.shared, stream);
     }
     return true;
 }

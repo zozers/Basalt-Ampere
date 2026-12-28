@@ -64,6 +64,14 @@ inline bool runtime_lora_rule_hooked(const lora_internal::ModuleRule& rule) {
     return s == "linear_attn.out_proj" || s == "self_attn.o_proj" || s == "mlp.shared_expert.down_proj";
 }
 
+// The index of the rule carrying this module suffix (a kRules name), or -1. The decode hooks name their
+// site by the checkpoint module it projects.
+inline int64_t runtime_lora_rule_index(const std::string& suffix) {
+    for (int64_t i = 0; i < runtime_lora_rule_count(); ++i)
+        if (std::string(lora_internal::kRules[(size_t) i].suffix) == suffix) return i;
+    return -1;
+}
+
 inline constexpr int64_t expert_slot_index(int64_t layer, int64_t n_layers) {
     return runtime_lora_rule_count() * n_layers + layer;
 }

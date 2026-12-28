@@ -368,10 +368,11 @@ public:
     uint64_t check_bytes{};
     uint64_t check_clock{};
     bool cvec_cached{};
-    /// The runtime adapter's state the held live state was generated under (worklog 4d): true while no adapter is
-    /// resident, else what `set_runtime_lora_active` last left applied. A restore reuses the live state only when
-    /// this equals the request's `req_lora`, like `cvec_cached` for the control vector.
-    bool lora_cached = true;
+    /// The runtime adapter's state the held live state was generated under (worklog 4d): the boot state is
+    /// OFF - the adapter is opt-in per request ("lora": true, worklog 5g) - and `set_runtime_lora_active`
+    /// keeps it at what the active table last applied. A restore reuses the live state only when this equals
+    /// the request's `req_lora`, like `cvec_cached` for the control vector.
+    bool lora_cached = false;
     std::optional<basalt::core::ConversationCache> conversations;
     // Only the serve thread handles the live model and the recycle pool. The worker publishes storage in its job.
     std::shared_ptr<basalt::core::ConversationPrefault> park_prefault_;
@@ -539,7 +540,7 @@ public:
         double park_noted = -1;        ///< the idle_busy whose stay in VRAM for want of RAM was logged
         Clock::time_point idle_wall{}; ///< the wall clock when it last became idle (idle_expired)
         bool cvec = true;              ///< the control vector setting `ids` were read with
-        bool lora = true;              ///< the runtime adapter's state `ids` were read with (worklog 4d)
+        bool lora = false;             ///< the runtime adapter's state `ids` were read with (worklog 4d; boot state off, worklog 5g)
         std::vector<ImgKey> imgs;      ///< the pictures in `ids`: a later request reuses them only with the same ones
         // the checkpoint its prompt read took at the last turn boundary (the history before the new turn's header): a
         // client's next turn renders the history again without this reply's thinking, so it matches the slot's
@@ -671,7 +672,7 @@ public:
     struct SoloBook {
         std::vector<int32_t> live;
         std::vector<ImgKey> live_imgs;
-        bool live_ok = false, cvec = true, lora = true;
+        bool live_ok = false, cvec = true, lora = false;
         std::vector<ConvCheckpoint> checks;
     };
     SoloBook* solo_out{};

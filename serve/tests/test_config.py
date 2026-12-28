@@ -961,7 +961,9 @@ class Startup(unittest.TestCase):
         checked_sampling({"lora": True})
         checked_sampling({"lora": False})
         checked_sampling({"lora": None})
-        self.assertNotIn("lora=", ProcessEngine.sampling_keys({"lora": True}))
+        # opt-in (worklog 5g): only "lora": true turns the adapter on; an absent field runs the base, so no
+        # key goes out (the engine's default is off too) and "lora": false says so explicitly
+        self.assertIn("lora=on", ProcessEngine.sampling_keys({"lora": True}))
         self.assertNotIn("lora=", ProcessEngine.sampling_keys({}))
         self.assertIn("lora=off", ProcessEngine.sampling_keys({"lora": False}))
         for bad in ("off", "on", 0, 1, [], {}):

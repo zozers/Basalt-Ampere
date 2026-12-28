@@ -86,8 +86,9 @@ class RawRoutes:
         lo, hi = s.get("dynatemp_min"), s.get("dynatemp_max")
         if _num(lo) and _num(hi) and float(lo) > float(hi):
             raise ValueError("dynatemp_min must not exceed dynatemp_max")
-        # the entry's runtime adapter, off only when the request says so (the engine applies it until an
-        # "off"); not a sampler, but it rides the same dict to the engine's line, so it is validated with the rest
+        # the entry's runtime adapter is OPT-IN (worklog 5g): applied only when the request says true - an
+        # absent field runs the base; not a sampler, but it rides the same dict to the engine's line, so it
+        # is validated with the rest
         if g("lora") is not None:
             s["lora"] = g("lora")
         checked_sampling(s)

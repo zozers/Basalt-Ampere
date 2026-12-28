@@ -404,11 +404,13 @@ int weights(Context& context) {
             }
             place_resident_lora(std::move(resident));
             set_engine_lora_active_slots(static_cast<const lora_runtime_plan::RuntimeLoraSlot*>(d_active));
-            if (!activate_runtime_lora(d_active, resident_lora_slot(), e)) {
+            // The adapter starts UNAPPLIED: it is opt-in per request ("lora": true, worklog 5g), so a fresh
+            // engine - and every request without the field - runs the base weights bit-identically.
+            if (!activate_runtime_lora(d_active, resident_lora_slot(), false, e)) {
                 set_engine_lora_active_slots(nullptr);
                 return false;
             }
-            // The adapter starts applied; the per-request on/off toggle flips which table sits in d_active.
+            // The per-request on/off toggle flips which table sits in d_active.
             if (!init_runtime_lora_toggle(d_active, e)) {
                 set_engine_lora_active_slots(nullptr);
                 return false;

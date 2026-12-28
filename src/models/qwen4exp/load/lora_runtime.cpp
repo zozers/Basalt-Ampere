@@ -125,18 +125,19 @@ bool check_runtime_pairs_against_pack(const ResidentLoraAdapter& a, basalt::core
     return true;
 }
 
-bool activate_runtime_lora(void* d_active_slots, const ResidentLoraAdapter& a, std::string& err) {
+bool activate_runtime_lora(void* d_active_slots, const ResidentLoraAdapter& a, bool on, std::string& err) {
     if (d_active_slots == nullptr) {
         err = "the engine has no active slot buffer";
         return false;
     }
-    if (a.d_slots == nullptr) {
-        err = "the adapter is not resident on the card";
+    const void* src = on ? static_cast<const void*>(a.d_slots) : static_cast<const void*>(a.d_slots_off);
+    if (src == nullptr) {
+        err = on ? "the adapter is not resident on the card" : "the adapter has no off slot table";
         return false;
     }
     const uint64_t n = a.image.slots.size() * sizeof(lrplan::RuntimeLoraSlot);
-    if (cudaMemcpy(d_active_slots, a.d_slots, (size_t)n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
-        err = "switching to the adapter's slot table failed";
+    if (cudaMemcpy(d_active_slots, src, (size_t)n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
+        err = on ? "switching to the adapter's slot table failed" : "switching the adapter off failed";
         return false;
     }
     return true;
@@ -167,7 +168,7 @@ void place_resident_lora(ResidentLoraAdapter&& a) {
 
 namespace {
 void* g_lora_d_active = nullptr;  // the engine's fixed active slot buffer
-bool g_lora_on = true;            // the resident adapter's delta applies until the first "off"
+bool g_lora_on = false;           // the resident adapter's delta applies only from the first "on" (opt-in, worklog 5g)
 }  // namespace
 
 bool init_runtime_lora_toggle(void* d_active_slots, std::string& err) {
@@ -176,7 +177,7 @@ bool init_runtime_lora_toggle(void* d_active_slots, std::string& err) {
         return false;
     }
     g_lora_d_active = d_active_slots;
-    g_lora_on = true;
+    g_lora_on = false;   // the start path activates the off table: the adapter is opt-in per request
     return true;
 }
 

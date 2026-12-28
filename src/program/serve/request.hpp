@@ -54,7 +54,7 @@ protected:
     int64_t reply_drawn() const { return req_reply > 0 && req_reply < n ? n - req_reply : 0; }
     std::string req_grammar_text{};   // grammar=<compact ASCII JSON, spaces as \u0020>: the request's grammar (--grammar on)
     int req_cvec{};
-    bool req_lora = true;   ///< lora=on|off: this request runs with the resident runtime adapter applied (on when absent; a no-op when none is resident)
+    bool req_lora = false;   ///< lora=on|off: this request runs with the resident runtime adapter applied ONLY on lora=on - opt-in (worklog 5g; a no-op when none is resident)
     float req_relax{};
     int req_ppl{};
     int req_ppl_t{};

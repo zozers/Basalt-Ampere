@@ -39,9 +39,11 @@ bool place_runtime_lora(lora_runtime_plan::RuntimeLoraImage& img, ResidentLoraAd
 /// weights, so GGUF-converted packs (no dense_i8 section) are the primary target here, not an edge case.
 bool check_runtime_pairs_against_pack(const ResidentLoraAdapter& a, basalt::core::WeightTable& wt, std::string& err);
 
-/// The switch: copy the resident adapter's slot table into the engine's fixed active slot buffer. The
-/// graphs baked in d_active_slots' address; this copy is the whole cost of a switch. Device-to-device.
-bool activate_runtime_lora(void* d_active_slots, const ResidentLoraAdapter& a, std::string& err);
+/// The switch: copy the resident adapter's slot table - `on`: the adapter's slots, `off`: the
+/// validity-cleared one - into the engine's fixed active slot buffer. The graphs baked in d_active_slots'
+/// address; this copy is the whole cost of a switch. Device-to-device. The start path activates OFF: the
+/// adapter is opt-in per request ("lora": true, worklog 5g), so a fresh engine boots with the delta inert.
+bool activate_runtime_lora(void* d_active_slots, const ResidentLoraAdapter& a, bool on, std::string& err);
 
 /// The per-request on/off toggle (one adapter per model, applied or not per request). The adapter is
 /// resident; this flips whether its delta applies by copying the "on" table (the adapter's slots) or the
@@ -50,7 +52,7 @@ bool activate_runtime_lora(void* d_active_slots, const ResidentLoraAdapter& a, s
 /// a batch boundary (admission), never mid-replay - an in-flight request reads the active table each step.
 bool init_runtime_lora_toggle(void* d_active_slots, std::string& err);
 bool set_runtime_lora_active(bool on, std::string& err);
-/// Whether the resident adapter's delta is currently applied (true until the first "off").
+/// Whether the resident adapter's delta is currently applied (false until the first "on" - opt-in, worklog 5g).
 bool runtime_lora_active();
 
 /// Give the card's copy back (the host image goes with the struct).

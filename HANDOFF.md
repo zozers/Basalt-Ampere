@@ -2,9 +2,10 @@
 
 Basalt-Ampere, branch `lora-runtime` (based on `ampere-sm86` @ `fb32b5b`).
 All commands below run from the repo root (the `Basalt-Ampere/` directory).
-One PEFT LoRA adapter per model entry (`lora-runtime`), applied per request (`"lora": false` opts
-out), MTP speculative decoding preserved. Everything host-verifiable was verified on the dev box;
-this runbook is the device-side proof, gates G2/G3/G5/G6 + the MTP invariants.
+One PEFT LoRA adapter per model entry (`lora-runtime`), applied per request only when the body
+says `"lora": true` (opt-in — an absent field or `"lora": false` runs the base), MTP speculative
+decoding preserved. Everything host-verifiable was verified on the dev box; this runbook is the
+device-side proof, gates G2/G3/G5/G6 + the MTP invariants.
 
 Work through the stages in order. Every step lists the command and what "green" looks like.
 Placeholders: `<config>` = your basalt config v2 file, `<adapter-dir>` = the adapter folder
@@ -139,7 +140,8 @@ Against `<entry>` (adapter resident). Three server configurations, same seeded r
    opted out). Then compare this output against the **base build** (5.2) running the same request
    with the same config: byte-identical — the adapter being resident but off changes nothing, MTP
    drafts included (this is the G5 "off → bit-identical" check).
-2. **adapter on, MTP on** — the same request without the `lora` field (default on), `spec: 8`.
+2. **adapter on, MTP on** — the same request with the `lora` field set to `true` (opt-in — the
+   adapter applies only on `"lora": true`; an absent field now runs the base), `spec: 8`.
    Green: `drafts accepted X of Y` with X > 0 (MTP survives *with* the delta applied), and the
    output differs from the off run (the adapter is doing something — for LowDrift, a refusal prompt
    stops refusing; see 6.3).
@@ -155,7 +157,8 @@ With the server from 5.3(2) running and the log captured:
 
 ```sh
 grep -c "captured" server.log        # before
-# send one request with "lora": false, then one without it (the toggle at admission)
+# send one request with "lora": true, then one without it (the toggle at admission; the engine boots
+# with the adapter off - opt-in - so the first request flips it on and the second back off)
 grep -c "captured" server.log        # after
 ```
 
@@ -176,15 +179,17 @@ file's directory — `ENGINE_PATHS`). A missing file refuses the start naming th
 
 One conversation, two turns, toggling between them:
 
-1. Turn 1: `[system, user]` with `"lora": false` → reply.
-2. Turn 2: `[system, user, assistant(reply 1), user]` with the `lora` field dropped (on).
+1. Turn 1: `[system, user]` with `"lora": true` → reply.
+2. Turn 2: `[system, user, assistant(reply 1), user]` with the `lora` field dropped (off).
 
 Green: turn 2 is coherent and continues the conversation; no error, no hang. The point is that the
-turn-1 state (cached under `lora=false`) is **not** reused as turn-2 state (keyed `lora=true`) —
-turn 2 re-prefills its prefix under the adapter instead of reading KV the adapter did not write.
-Flip it back (turn 3 with `"lora": false` again) and confirm it stays coherent. If you had a
+turn-1 state (cached under `lora=true`) is **not** reused as turn-2 state (keyed `lora=false`) —
+turn 2 re-prefills its prefix on the base weights instead of reading KV the adapter did write.
+Flip it back (turn 3 with `"lora": true` again) and confirm it stays coherent. If you had a
 `--conversation-cache-dir` from before this branch, its format-2 files are ignored on first start
 (one-time re-prefill) — expect at most a log line about unreadable conversations, nothing else.
+Format-3 files written under the OLD default-on regime (absent-field requests stamped `lora=true`)
+also stop matching now that an absent field means off — one-time re-prefill, same shape.
 
 ### 6.3 T7.1 — the behavioral flip (human check)
 

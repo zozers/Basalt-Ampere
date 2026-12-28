@@ -1,5 +1,5 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
-// table sha256 82442f1064e2a1b1bc37172e1c98b63c722bf0913331544fec54d363a1e5114c
+// table sha256 6001d3b19700bbdb4f0804019f68408a2bdcd2a2ab2bff8bdef4a6b2e75f449e
 // models sha256 8da994fe0592292e7c7495e7cb43c620003b2486c91f23dd4f61484972a11b07
 //
 // BASALT_FLAG(id, name, kind, common, eq, models, min_models, min, choices, error, area)
@@ -94,6 +94,7 @@ BASALT_FLAG(loopcd_omega, "--loopcd-omega", F64, false, false, 0x1, 0x0, 0, "", 
 BASALT_FLAG(loopcd_outlier_thresh, "--loopcd-outlier-thresh", F64, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(loopcd_ref, "--loopcd-ref", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(lora, "--lora", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(lora_runtime, "--lora-runtime", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(lptune, "--lptune", Switch, false, false, 0x5, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(lptune_file, "--lptune-file", String, false, false, 0x5, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(lptune_strength, "--lptune-strength", F64, false, false, 0x5, 0x0, 0, "", "", "basalt")

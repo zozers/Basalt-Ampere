@@ -129,4 +129,17 @@ void free_runtime_lora(ResidentLoraAdapter& a) {
     a.bytes = 0;
 }
 
+ResidentLoraAdapter& resident_lora_slot() {
+    static ResidentLoraAdapter slot;
+    return slot;
+}
+
+bool resident_lora_placed() { return resident_lora_slot().d_blob != nullptr; }
+
+void place_resident_lora(ResidentLoraAdapter&& a) {
+    ResidentLoraAdapter& s = resident_lora_slot();
+    free_runtime_lora(s);
+    s = std::move(a);
+}
+
 }  // namespace basalt::models::qwen4exp

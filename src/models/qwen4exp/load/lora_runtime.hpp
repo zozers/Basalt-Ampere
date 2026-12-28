@@ -45,4 +45,13 @@ bool activate_runtime_lora(void* d_active_slots, const ResidentLoraAdapter& a, s
 /// Give the card's copy back (the host image goes with the struct).
 void free_runtime_lora(ResidentLoraAdapter& a);
 
+/// The process's resident adapter. v1's merged adapter lives in a process-wide slot too
+/// (lora_internal::applied_adapter()); the mixed-adapter concurrency story replaces this with engine-scoped
+/// residency. The slot starts unplaced (d_blob null, bytes 0).
+ResidentLoraAdapter& resident_lora_slot();
+/// Whether an adapter is resident on the card right now.
+bool resident_lora_placed();
+/// Replace the process's resident adapter, freeing the previous one's card copies first.
+void place_resident_lora(ResidentLoraAdapter&& a);
+
 }  // namespace basalt::models::qwen4exp

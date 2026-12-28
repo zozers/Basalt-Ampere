@@ -66,6 +66,9 @@ struct Options : CommonOptions {
     double expert_profile_save_min = model::flag_default::expert_profile_save_every;
     /// --lora: a PEFT-style LoRA safetensors file merged into the pack's int8-row dense projections at start (empty = off).
     std::string lora_path;
+    /// --lora-runtime: a PEFT-style LoRA safetensors file kept resident and applied per request through the
+    /// decode epilogue (empty = off). The base weights are untouched; see lora_runtime.hpp.
+    std::string lora_runtime_path;
     /// Capture each layer as THREE graphs and time them from outside the capture, which is the only
     /// valid way to get a per-stage table on the real graph.  Prints and exits; it is a measurement, not a run.
     bool gpu_stages = false;

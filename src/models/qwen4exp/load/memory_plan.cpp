@@ -9,6 +9,7 @@
 #include "basalt/core/vmm.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "models/qwen4exp/decode/layer_internal.hpp"
+#include "lora_runtime_plan.hpp"
 #include "basalt/models/qwen4exp/decode/gdn_head_split.hpp"
 #include "basalt/models/qwen4exp/decode/gdn_split_plan.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
@@ -535,6 +536,18 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         }
         if (o.lptune_strength > 0.f)
             c.weights += core::cuda_malloc_bytes((uint64_t) 30 * 32 * 128 * (128 + 1) * sizeof(float));
+    }
+    // The runtime LoRA adapter the start keeps resident (per-request epilogue deltas), counted so the cache
+    // sizing sees it; a file that cannot be planned refuses at the loader with its own message, so nothing is
+    // reserved for it here
+    if (!o.lora_runtime_path.empty()) {
+        lora_runtime_plan::RuntimeLoraImage resident;
+        std::string rerr;
+        if (lora_runtime_plan::plan_runtime_lora(o.lora_runtime_path, g, resident, rerr)) {
+            c.weights += core::cuda_malloc_bytes(resident.image.blob.size());
+            c.weights += core::cuda_malloc_bytes(
+                resident.image.slots.size() * sizeof(lora_runtime_plan::RuntimeLoraSlot));
+        }
     }
     c.workspace += core::cuda_malloc_bytes((uint64_t) n_vocab * 4);   // the logits
     // the MTP drafter where the block drafter does not run (run_engine): its K/V on CUDA0 counts toward the KV floor

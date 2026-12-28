@@ -10,6 +10,9 @@
 #include "basalt/kernels/window_gemm.hpp"
 #include "lora.hpp"
 #include "lora_internal.hpp"
+#include "lora_runtime.hpp"
+#include "lora_runtime_plan.hpp"
+#include "basalt/core/conversation_store.hpp"
 #include <cuda_runtime.h>
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
 #include "basalt/models/qwen4exp/decode/dmtp.hpp"
@@ -334,6 +337,55 @@ int weights(Context& context) {
         // failure (prompt_split.cpp runs them right after place_start).
         context.after->push_back([&o, &wt, &g](std::string& e) {
             if (!apply_lora(o.lora_path, wt, g, e)) return false;
+            return true;
+        });
+    }
+
+    // --lora-runtime: the PEFT LoRA stays off the pack's weights - the decode epilogue applies its delta per
+    // request after each targeted matmul - so this works with the GGUF-converted packs that have no int8
+    // copies. The same placement limits as --lora (the deltas land on the main card's matmuls), and the two
+    // never run together: v1's merged delta and a resident delta would apply twice to the same tensors.
+    if (!o.lora_runtime_path.empty()) {
+        if (multi_gpu || tp_on || o.gpu_stages || (o.serve && o.peer_device >= 1)) {
+            err = "--lora-runtime applies its deltas on the main card's matmuls and does not support tensor "
+                  "parallelism, layer splits, stage runs or peer prompt stages yet; drop them, or start without "
+                  "--lora-runtime";
+            basalt::log::error("basalt generate", "%s", err.c_str());
+            return 1;
+        }
+        if (!o.lora_path.empty()) {
+            err = "--lora and --lora-runtime cannot run together: the merged delta and the resident delta would "
+                  "apply twice to the same tensors";
+            basalt::log::error("basalt generate", "%s", err.c_str());
+            return 1;
+        }
+        // The file is planned before the model loads: a wrong path, an unsupported mode or pattern, a tensor that
+        // is not part of a loadable adapter refuses now rather than after the whole load. The deferred placement
+        // repeats every check on the bytes it actually consumes.
+        {
+            lora_runtime_plan::RuntimeLoraImage pre;
+            std::string perr;
+            if (!lora_runtime_plan::plan_runtime_lora(o.lora_runtime_path, g, pre, perr)) {
+                basalt::log::error("basalt generate", "%s", perr.c_str());
+                return 1;
+            }
+        }
+        // Like v1's merge, placement runs after place_start through `after`, whose steps stop the start on failure.
+        // The alias is the request-facing name until --lora-modules names them per adapter.
+        context.after->push_back([&o, &wt, &g](std::string& e) {
+            lora_runtime_plan::RuntimeLoraImage img;
+            std::vector<uint8_t> consumed;
+            if (!lora_runtime_plan::plan_runtime_lora(o.lora_runtime_path, g, img, e, &consumed)) return false;
+            ResidentLoraAdapter resident;
+            resident.alias = "runtime";
+            resident.path = o.lora_runtime_path;
+            if (!place_runtime_lora(img, resident, e)) return false;
+            if (!check_runtime_pairs_against_pack(resident, wt, e)) {
+                free_runtime_lora(resident);
+                return false;
+            }
+            resident.file_hash = basalt::core::conversation_store_hash(consumed.data(), consumed.size(), 2);
+            place_resident_lora(std::move(resident));
             return true;
         });
     }

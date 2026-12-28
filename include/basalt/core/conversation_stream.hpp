@@ -40,6 +40,7 @@ struct ConversationSource {
     std::array<int64_t, 18> geometry{};
     int64_t layer_lo = 0, layer_hi = 0;
     bool cvec = true;
+    bool lora = true;   ///< the runtime adapter's state the source's decode windows ran under (worklog 4d)
     const std::vector<int32_t>* ids = nullptr;
     const std::vector<ConversationImageKey>* imgs = nullptr;
     std::vector<const ConversationCheckpoint*> checkpoints;

@@ -368,6 +368,10 @@ public:
     uint64_t check_bytes{};
     uint64_t check_clock{};
     bool cvec_cached{};
+    /// The runtime adapter's state the held live state was generated under (worklog 4d): true while no adapter is
+    /// resident, else what `set_runtime_lora_active` last left applied. A restore reuses the live state only when
+    /// this equals the request's `req_lora`, like `cvec_cached` for the control vector.
+    bool lora_cached = true;
     std::optional<basalt::core::ConversationCache> conversations;
     // Only the serve thread handles the live model and the recycle pool. The worker publishes storage in its job.
     std::shared_ptr<basalt::core::ConversationPrefault> park_prefault_;
@@ -428,7 +432,7 @@ public:
         return "auto";
     }
     basalt::core::ConversationFloor disk_floor{};
-    bool disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, bool cvec);
+    bool disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, bool cvec, bool lora);
     int64_t pp_total{};
     int64_t pp_from{};
     int64_t pp_next_check{};
@@ -535,6 +539,7 @@ public:
         double park_noted = -1;        ///< the idle_busy whose stay in VRAM for want of RAM was logged
         Clock::time_point idle_wall{}; ///< the wall clock when it last became idle (idle_expired)
         bool cvec = true;              ///< the control vector setting `ids` were read with
+        bool lora = true;              ///< the runtime adapter's state `ids` were read with (worklog 4d)
         std::vector<ImgKey> imgs;      ///< the pictures in `ids`: a later request reuses them only with the same ones
         // the checkpoint its prompt read took at the last turn boundary (the history before the new turn's header): a
         // client's next turn renders the history again without this reply's thinking, so it matches the slot's
@@ -666,7 +671,7 @@ public:
     struct SoloBook {
         std::vector<int32_t> live;
         std::vector<ImgKey> live_imgs;
-        bool live_ok = false, cvec = true;
+        bool live_ok = false, cvec = true, lora = true;
         std::vector<ConvCheckpoint> checks;
     };
     SoloBook* solo_out{};
@@ -688,6 +693,7 @@ public:
     }
     std::vector<ConvCheckpoint>& solo_checks() { return solo_out != nullptr ? solo_out->checks : checks; }
     bool solo_cvec() const { return solo_out != nullptr ? solo_out->cvec : cvec_cached; }
+    bool solo_lora() const { return solo_out != nullptr ? solo_out->lora : lora_cached; }
     bool solo_busy{};                    ///< a request reads or decodes in the solo session
     double solo_idle_busy{};             ///< the busy clock when the solo conversation last became idle
     double solo_park_noted = -1;         ///< as BSlot::park_noted

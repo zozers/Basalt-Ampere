@@ -196,12 +196,12 @@ int run_prefix_anchor_test() {
         cache.put(parked(held, true));
         auto other = parked({10, 11, 1, 2, 4, 6, 6, 6}, false);   // another control-vector state: not a source
         cache.put(std::move(other));
-        const auto before = cache.best(prompt, {}, true);
+        const auto before = cache.best(prompt, {}, true, true);
         check(before.tokens == 2 && !before.live, "unrespelled, the parked conversation is reached only through its root");
         int offered = 0;
         HeldMeet m;
         Ids from;
-        cache.each_live_ids(true, [&](const std::vector<int32_t>& ids) {
+        cache.each_live_ids(true, true, [&](const std::vector<int32_t>& ids) {
             ++offered;
             const HeldMeet k = meet(prompt, ids);
             if (k.held > m.held) { m = k; from = ids; }
@@ -210,13 +210,13 @@ int run_prefix_anchor_test() {
         check(m.held == 7 && m.resume == 6 && m.respelled(), "the parked live ids meet the canonical prompt");
         Ids out;
         splice_held(from.data(), m, prompt.data(), (int64_t) prompt.size(), out);
-        const auto after = cache.best(out, {}, true);
+        const auto after = cache.best(out, {}, true, true);
         check(after.tokens == 7 && after.live, "respelled, the prompt reaches the parked conversation's live end");
         SavedConversation pictured = parked({10, 11, 6, 6, 6}, true);   // another conversation, with a picture
         pictured.live.imgs = {{2, 99}};
         cache.put(std::move(pictured));
         offered = 0;
-        cache.each_live_ids(true, [&](const std::vector<int32_t>&) { ++offered; });
+        cache.each_live_ids(true, true, [&](const std::vector<int32_t>&) { ++offered; });
         check(offered == 1, "a parked conversation with pictures is not offered");
     }
     constexpr int64_t ctx = 8 + 6 + 16;

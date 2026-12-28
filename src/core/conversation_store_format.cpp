@@ -190,12 +190,14 @@ uint64_t key_from_ids_hash(uint64_t ids_hash, size_t n, const std::vector<Conver
     return h;
 }
 
-uint64_t key_of(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs, bool cvec) {
-    return key_from_ids_hash(conversation_store_hash(ids, n * sizeof(int32_t), cvec ? 1 : 2), n, imgs);
+uint64_t key_of(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs, bool cvec, bool lora) {
+    // the runtime adapter's state joins the control vector's in the seed: the four (cvec, lora) states get four
+    // distinct seeds, so an entry keyed under one is never matched under another (worklog 4d)
+    return key_from_ids_hash(conversation_store_hash(ids, n * sizeof(int32_t), (cvec ? 1 : 2) + (lora ? 0 : 4)), n, imgs);
 }
 
-uint64_t key_of(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& imgs, bool cvec) {
-    return key_of(ids.data(), ids.size(), imgs, cvec);
+uint64_t key_of(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& imgs, bool cvec, bool lora) {
+    return key_of(ids.data(), ids.size(), imgs, cvec, lora);
 }
 
 // the images of `all` that start before `tokens`
@@ -265,6 +267,7 @@ ConversationSource image_source(const SavedConversation& img) {
     s.layer_lo = img.layer_lo;
     s.layer_hi = img.layer_hi;
     s.cvec = img.cvec;
+    s.lora = img.lora;
     s.ids = &img.live.ids;
     s.imgs = &img.live.imgs;
     for (const auto& c : img.checkpoints) s.checkpoints.push_back(&c);

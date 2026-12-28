@@ -17,9 +17,13 @@ Placeholders: `<config>` = your basalt config v2 file, `<adapter-dir>` = the ada
 ## 1. Build
 
 ```sh
-cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86 -DBUILD_TESTING=ON
 cmake --build build -j
 ```
+
+**`-DBUILD_TESTING=ON` is required** — this project defaults it to `OFF` (unlike CTest's usual
+`ON`), and without it no test is registered and every `ctest` below answers "No tests were found".
+It also makes the build compile the test programs, so the first build is longer.
 
 **Windows / Visual Studio:** that generator is multi-config — it *ignores* `-DCMAKE_BUILD_TYPE`, so
 build with `cmake --build build --config Release` (binaries land in `build/Release/`) and add

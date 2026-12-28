@@ -509,6 +509,8 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
     # the cards' nvidia-smi numbers name them for the chat's Salty
     svc.card = {k: v for k, v in {"gpus": len(svc.gpu_indices), "gpu_ids": list(svc.gpu_indices),
                                   "kv": flag_value(engine_args(cfg), "--kv") if not a.mock_engine else None,
+                                  # the chat's LoRA toggle shows only where the entry carries a resident adapter
+                                  "lora_runtime": bool(flag_value(engine_args(cfg), "--lora-runtime")) if cfg.get("args") else False,
                                   # with per-card counts the pool's slots are their sum, not the largest
                                   "slots": sum(cfg["max_running_cards"]) if isinstance(cfg.get("max_running_cards"), list)
                                   else (a.max_running or None),

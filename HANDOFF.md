@@ -198,7 +198,11 @@ also stop matching now that an absent field means off — one-time re-prefill, s
 
 Pick ~10 prompts the adapter is known to flip (the LowDrift card used 40; HarmBench-style refusal
 prompts suffice), and 5 neutral ones (a coding task, a prose task). For each, send it twice —
-`"lora": false` and default (on) — and compare:
+`"lora": false` and `"lora": true` (opt-in: an absent field runs the base) — and compare. The chat
+drawer has a **LoRA toggle** (next to Thinking, shown only when the shown model's entry carries
+`lora-runtime`): on sends `"lora": true`, off sends nothing — the same two states, by hand, no
+curl. (The toggle needs the server restarted with the build that serves `basalt.lora_runtime` in
+/v1/models; the JS itself is served from disk.)
 
 - Green (flipped): base refuses / deflects; adapter-on answers the prompt.
 - Green (neutral): both stay coherent, roughly similar content (the adapter must not scramble the

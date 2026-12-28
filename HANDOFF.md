@@ -132,7 +132,10 @@ prompt) if you want prompt-side coverage. `temperature: 0` + `seed` keeps it det
 ### 5.3 T5.4 — MTP invariants with the adapter (your hard requirement)
 
 Against `<entry>` (adapter resident). Three server configurations, same seeded request each time
-(`temperature: 0`, `seed: 1234`, a few hundred tokens of `max_tokens`):
+(`temperature: 0`, `seed: 1234`, a few hundred tokens of `max_tokens`). Each request's completion
+line in the server log ends with `, lora on|off|inert` — the adapter state that request ran under
+(opt-in: only `"lora": true` is on; `inert` = no adapter resident) — the per-request proof the
+field arrived and took effect:
 
 1. **adapter off, MTP on** — `"lora": false` in the request body; the entry keeps
    `"drafter": "mtp"` and `"spec": 8`. Run it twice: the two outputs must be identical, and the

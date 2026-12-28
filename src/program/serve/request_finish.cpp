@@ -258,9 +258,13 @@ Flow Request::complete() {
         if (gguard != nullptr) Runtime::log_grammar_counts(*gguard, grammar_resamples);
         if (first_token_timing && first_token_timing->emitted)
             basalt::log::info("basalt serve", "%s", first_token_timing->line().c_str());
-        basalt::log::info("basalt serve", "%s, %lld generated in %.0f ms (%.1f tok/s), drafts accepted %lld of %lld, %zu checkpoints%s",
+        // The adapter state this request ran under (worklog 5g): the table holds req_lora from admission on;
+        // inert when no runtime adapter is resident (the field did nothing). Opt-in: only "lora": true is on.
+        const int lora_st = runtime_.slot_session(0).runtime_lora_state();
+        basalt::log::info("basalt serve", "%s, %lld generated in %.0f ms (%.1f tok/s), drafts accepted %lld of %lld, %zu checkpoints%s%s",
                           prompt_txt, (long long) produced_n, decode_ms, decode_ms > 0 ? 1000.0 * produced_n / decode_ms : 0.0,
-                          (long long) draft_accepted, (long long) draft_offered, runtime_.checks.size(), cancelled ? " (cancelled)" : "");
+                          (long long) draft_accepted, (long long) draft_offered, runtime_.checks.size(), cancelled ? " (cancelled)" : "",
+                          lora_st < 0 ? ", lora inert" : (req_lora ? ", lora on" : ", lora off"));
         report_request(dc);
     }
 

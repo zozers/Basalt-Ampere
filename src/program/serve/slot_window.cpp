@@ -540,10 +540,14 @@ void Runtime::end_slot(int b, const char* fin) {
         if (sl.first_token_timing && sl.first_token_timing->emitted)
             basalt::log::info("basalt serve", "%s", sl.first_token_timing->line().c_str());
         const double all_ms = sl.sum_ms + ms;
-        basalt::log::info("basalt serve", "%s, %lld generated in %.0f ms (%.1f tok/s), drafts accepted %lld of %lld, %zu checkpoints%s",
+        // The adapter state this slot's request ran under (worklog 5g): sl.lora was stamped from the same
+        // lora_cached the restore/admit path guarantees equals the request's req_lora; inert = no adapter.
+        const int lora_st = slot_session(b).runtime_lora_state();
+        basalt::log::info("basalt serve", "%s, %lld generated in %.0f ms (%.1f tok/s), drafts accepted %lld of %lld, %zu checkpoints%s%s",
                           sl.sum_prompt.c_str(), (long long) sl.produced, all_ms, all_ms > 0 ? 1000.0 * sl.produced / all_ms : 0.0,
                           (long long) (sl.sum_drafts_accepted + sl.drafts_accepted), (long long) (sl.sum_drafts_offered + sl.drafts_offered),
-                          sl.checks.size(), std::strcmp(fin, "cancel") == 0 ? " (cancelled)" : "");
+                          sl.checks.size(), std::strcmp(fin, "cancel") == 0 ? " (cancelled)" : "",
+                          lora_st < 0 ? ", lora inert" : (sl.lora ? ", lora on" : ", lora off"));
         log_expert_counts(sl.sum_hits + lc.hits, sl.sum_lookups + lc.lookups, sl.sum_offloaded + lc.offloaded);
     }
     const bool was_swapped = sl.swapped;

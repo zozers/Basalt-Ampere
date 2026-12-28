@@ -1,0 +1,48 @@
+// src/models/qwen4exp/load/lora_runtime.hpp - the runtime per-request LoRA's card side: residency and the
+// switch. The host-side image building lives in lora_runtime_plan.hpp; this side is one cudaMalloc per
+// adapter holding its FP32 blob and slot table, and one fixed active slot buffer per engine whose address
+// the captured graphs bake in - switching adapters is a device-to-device copy of the slot table (~21 KB),
+// never a re-capture. Mirrors v1's lora.hpp/lora.cpp split: the arithmetic and the layout stay host-side
+// and tested, and this file is the device I/O around them.
+#pragma once
+
+#include "lora_runtime_plan.hpp"
+
+#include "basalt/core/weights.hpp"
+
+#include <cstdint>
+#include <string>
+
+namespace basalt::models::qwen4exp {
+
+/// One adapter resident on the card: the planned image plus where it lives in VRAM.
+struct ResidentLoraAdapter {
+    std::string alias;   // the name requests address it by (vLLM-style "model": "alias:base")
+    std::string path;    // the file it came from
+    lora_runtime_plan::RuntimeLoraImage image;   // host copy: blob, slot records (offsets), shapes
+    void* d_blob = nullptr;   ///< the FP32 matrices on the card
+    void* d_slots = nullptr;  ///< the slot table on the card (pointers materialized)
+    uint64_t bytes = 0;       ///< VRAM held: blob + slot table
+    int64_t rank = 0;
+    double alpha = 0;
+    uint64_t file_hash = 0;   ///< the uploaded file's bytes, for conversation identity (set by the start path)
+};
+
+/// Upload a planned image: allocate the blob and the slot table, materialize the slot pointers (d_blob +
+/// offset), copy both over and synchronize, so everything is visible before any graph captures or the
+/// first request reads it. `img` is consumed.
+bool place_runtime_lora(lora_runtime_plan::RuntimeLoraImage& img, ResidentLoraAdapter& out, std::string& err);
+
+/// The dense pairs against the pack: the image's in/out - from the file's own shapes - must agree with the
+/// pack's tensors. Unlike v1's merge this does NOT require int8 copies: the epilogue never reads pack
+/// weights, so GGUF-converted packs (no dense_i8 section) are the primary target here, not an edge case.
+bool check_runtime_pairs_against_pack(const ResidentLoraAdapter& a, basalt::core::WeightTable& wt, std::string& err);
+
+/// The switch: copy the resident adapter's slot table into the engine's fixed active slot buffer. The
+/// graphs baked in d_active_slots' address; this copy is the whole cost of a switch. Device-to-device.
+bool activate_runtime_lora(void* d_active_slots, const ResidentLoraAdapter& a, std::string& err);
+
+/// Give the card's copy back (the host image goes with the struct).
+void free_runtime_lora(ResidentLoraAdapter& a);
+
+}  // namespace basalt::models::qwen4exp

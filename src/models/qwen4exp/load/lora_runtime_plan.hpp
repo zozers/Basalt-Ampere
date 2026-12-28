@@ -264,10 +264,12 @@ inline bool build_runtime_lora_image(const RuntimeAdapter& ra, const std::map<st
     return true;
 }
 
-// ---- the whole host path: read the file, resolve rank/alpha, collect, build the image, hash the bytes for
-// conversation identity. This is what the start path calls before anything touches the card.
+// ---- the whole host path: read the file, resolve rank/alpha, collect, build the image. This is what the
+// start path calls before anything touches the card. `consumed_buf`, when given, receives the file's bytes:
+// the placement layer hashes exactly what it uploads for conversation identity, the way v1's merge hashes
+// the bytes it merged (hashing lives with the device I/O, not here - see lora_runtime.cpp).
 inline bool plan_runtime_lora(const std::string& path, const ModelGeometry& g, RuntimeLoraImage& img,
-                              std::string& err) {
+                              std::string& err, std::vector<uint8_t>* consumed_buf = nullptr) {
     std::vector<uint8_t> buf;
     if (!lora_internal::read_file(path, buf, err)) return false;
     std::map<std::string, Entry> entries;
@@ -288,6 +290,7 @@ inline bool plan_runtime_lora(const std::string& path, const ModelGeometry& g, R
         return false;
     }
     if (!build_runtime_lora_image(ra, entries, buf, data_base, g, rank, alpha, img, err)) return false;
+    if (consumed_buf != nullptr) *consumed_buf = std::move(buf);
     return true;
 }
 

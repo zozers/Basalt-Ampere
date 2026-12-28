@@ -503,6 +503,16 @@ public:
     /// Replay the recurrent-state edit at `pos` while a same-reply continuation rebuilds its state, before the
     /// reply's tokens are read again. True when the model has no edit or it applied.
     virtual Result replay_lptune(int64_t pos) { (void) pos; return {}; }
+    /// The runtime LoRA toggle's state (the `lora-runtime` adapter): 1 applied, 0 off, -1 when no adapter is
+    /// resident and there is nothing to toggle. A request's choice (its `lora` field) is applied at admission,
+    /// at a batch boundary: every in-flight slot's windows read the engine's active slot table at each step, so
+    /// flipping it while a slot decodes would switch that slot's remaining windows too.
+    virtual int runtime_lora_state() const { return -1; }
+    /// Flip the resident adapter's delta on or off: a device-to-device copy into the engine's fixed active slot
+    /// table - the captured graphs bake that address in, so this is never a re-capture. Only at a batch boundary
+    /// (see runtime_lora_state); the verify windows and every window after read the flipped table too, while the
+    /// MTP drafter reads no adapter-targeted tensor and is untouched by construction.
+    virtual Result set_runtime_lora_active(bool on) { (void) on; return {}; }
     /// Conversations shorter than this are cheaper to read again than to keep on disk.
     virtual int64_t disk_min_tokens() const { return 8192; }
     /// Positions per pooled indexer row in the conversation disk store (1 when the model has no pooled rows).

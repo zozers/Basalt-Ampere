@@ -5,6 +5,7 @@
 #include "basalt/models/qwen4exp/decode/series.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "session.hpp"
+#include "../load/lora_runtime.hpp"
 #include "../load/window_rows.hpp"
 #include <utility>
 #include <vector>
@@ -266,6 +267,18 @@ basalt::model::Result Session::replay_lptune(int64_t pos) {
     r.tokens = &dummy;
     std::string err;
     if (!e_.edit_response(b_, r, err)) return {Status::Error, err};
+    return {};
+}
+
+int Session::runtime_lora_state() const {
+    if (!resident_lora_placed()) return -1;   // no runtime adapter: the request's lora field is inert
+    return runtime_lora_active() ? 1 : 0;
+}
+
+Result Session::set_runtime_lora_active(bool on) {
+    std::string err;
+    // qualified: the member hides the namespace's free function of the same name
+    if (!basalt::models::qwen4exp::set_runtime_lora_active(on, err)) return {Status::Error, err};
     return {};
 }
 

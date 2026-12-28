@@ -138,6 +138,10 @@ def resolve_rank_alpha(metadata, config):
     if float(rank) != int(rank) or int(rank) <= 0:
         refusals.append(f"its rank {rank} is not a positive whole number")
         return None, None, refusals
+    if int(rank) > 256:
+        # Mirrors the engine's epilogue tile (basalt/kernels/lora_delta.hpp kLoraDeltaMaxRank)
+        refusals.append(f"its rank {rank} exceeds the epilogue's shared-memory tile (256)")
+        return None, None, refusals
     return int(rank), float(alpha), refusals
 
 

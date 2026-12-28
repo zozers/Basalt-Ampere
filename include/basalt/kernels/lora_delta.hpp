@@ -1,0 +1,62 @@
+// include/basalt/kernels/lora_delta.hpp - the runtime per-request LoRA decode epilogue:
+// `y += scale * B @ (A @ x)` in FP32, reading the engine's device slot table.
+//
+// The slot table is the engine's ABI between the host (which plans and uploads adapters) and these kernels
+// (which apply them): one 40-byte slot per hook site at a fixed index (dense sites `rule * n_layers +
+// layer`, then the expert site per layer). Captured graphs bake the ACTIVE table's address; switching
+// adapters copies a table into it and the kernels read whatever table is there at replay time. A slot with
+// `kLoraSlotValid` clear makes the epilogue one broadcast load and an early exit - the cost when no adapter
+// targets this site, and the reason the no-adapter path stays bit-identical.
+//
+// A and B are the adapter's FP32 matrices in the pack's STORED order: the loader permutes them once (the
+// GDN map in `lora_runtime_plan.hpp`), so the epilogue consumes the same activation coordinates the base
+// matmul does and needs no permutation of its own. Dense A is [rank, in] row-major, B is [out, rank]
+// row-major.
+//
+// Expert slots hold the FUSED tensors exactly as PEFT saved them (`lora/layer.py`): A_f is
+// [n_expert * rank, in] with expert-major rows (expert e's block is rows [e*rank, (e+1)*rank), contiguous),
+// and B_f is [out, n_expert * rank] with rank-major strided columns - element (o, k, e) lives at
+// o * (rank * n_expert) + k * n_expert + e. Reading B_f as contiguous per-expert blocks corrupts every
+// expert but the last; the strided read below is the only correct one, and the differential test pins it.
+#pragma once
+
+#include <cstdint>
+
+namespace basalt::kernels {
+
+/// One hook site's device-visible record. 40 bytes; the stride is part of the ABI and is asserted in the
+/// host code that fills the table.
+struct LoraSlot {
+    uint64_t a_ptr = 0;  ///< FP32 A: dense [rank, in]; expert: fused [n_expert * rank, in]
+    uint64_t b_ptr = 0;  ///< FP32 B: dense [out, rank]; expert: fused [out, n_expert * rank]
+    float scale = 0.0f;  ///< alpha / rank, the PEFT scaling
+    uint32_t rank = 0;
+    uint32_t in = 0;
+    uint32_t out = 0;
+    uint32_t flags = 0;  ///< kLoraSlotValid / kLoraSlotExpert
+};
+static_assert(sizeof(LoraSlot) == 40, "the slot table's stride is part of the device ABI");
+
+inline constexpr uint32_t kLoraSlotValid = 1u << 0;
+inline constexpr uint32_t kLoraSlotExpert = 1u << 1;
+
+/// The largest rank the epilogue's fixed shared-memory tile holds. The loader refuses anything larger, and
+/// the kernels clamp defensively; every adapter in the wild is r <= 64.
+inline constexpr int kLoraDeltaMaxRank = 256;
+
+/// The dense epilogue for one site. No-op when the slot is invalid; otherwise `t = A @ x` (block-reduced,
+/// held in shared memory), then `y[o] += scale * sum_k B[o, k] * t[k]`. One block of 256 threads: the work
+/// is a rank-long dot per output row, so the launch is latency-bound and the machine is not the constraint.
+/// `x` and `y` are the site's own buffers at fixed addresses - the graphs captured those pointers, and the
+/// base matmul's launch precedes this one in the captured stream.
+void lora_delta_epilogue(const LoraSlot* d_slots, int64_t slot, const float* x, float* y, void* stream);
+
+/// The expert epilogue for ONE routed expert of a token: `x`/`y` are that expert's input and output inside
+/// the grouped buffers (`x_stride`/`y_stride` are the per-element strides within the expert's slice, 0 for
+/// a contiguous single-expert buffer), and `n_expert` is the model's expert count - fixed for the engine,
+/// so it may be baked into a captured graph. B is read at PEFT's strided columns, A at the expert's
+/// contiguous rows.
+void lora_delta_expert_epilogue(const LoraSlot* d_slots, int64_t slot, int64_t expert, const float* x, float* y,
+                                int64_t x_stride, int64_t y_stride, int64_t n_expert, void* stream);
+
+}  // namespace basalt::kernels

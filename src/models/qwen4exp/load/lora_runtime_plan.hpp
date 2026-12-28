@@ -18,6 +18,7 @@
 
 #include "lora_runtime_internal.hpp"
 
+#include "basalt/kernels/lora_delta.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 
 #include <cstddef>
@@ -34,22 +35,14 @@ using lora_runtime_internal::ExpertGeometry;
 using lora_runtime_internal::RuntimeAdapter;
 using lora_runtime_internal::ExpertPair;
 
-// The device-visible slot: one per hook site, fixed stride. a_ptr/b_ptr point at the adapter's FP32 A/B in
-// its resident blob (dense: A [rank, in], B [out, rank]; expert: the fused tensors as on disk, widened).
-// flags: bit0 valid (the adapter has a delta here), bit1 expert. scale is alpha/rank as one float.
-struct RuntimeLoraSlot {
-    uint64_t a_ptr = 0;
-    uint64_t b_ptr = 0;
-    float scale = 0.0f;
-    uint32_t rank = 0;
-    uint32_t in = 0;
-    uint32_t out = 0;
-    uint32_t flags = 0;
-};
-static_assert(sizeof(RuntimeLoraSlot) == 40, "the slot table's stride is part of the device ABI");
+// The device-visible slot record and its flags live with the kernels
+// (include/basalt/kernels/lora_delta.hpp): ONE definition that the host image and the device epilogue
+// kernels agree on by construction. The aliases below keep the plan-side spelling.
+using basalt::kernels::LoraSlot;
+using RuntimeLoraSlot = basalt::kernels::LoraSlot;
 
-inline constexpr uint32_t kSlotValid = 1u << 0;
-inline constexpr uint32_t kSlotExpert = 1u << 1;
+inline constexpr uint32_t kSlotValid = basalt::kernels::kLoraSlotValid;
+inline constexpr uint32_t kSlotExpert = basalt::kernels::kLoraSlotExpert;
 
 inline constexpr int64_t runtime_lora_rule_count() { return (int64_t)std::size(lora_internal::kRules); }
 /// The engine's slot count: every dense rule at every layer, plus one routed-expert slot per layer.
@@ -107,6 +100,11 @@ inline bool build_runtime_lora_image(const RuntimeAdapter& ra, const std::map<st
     img.slots.assign((size_t)runtime_lora_slot_count(g.n_layers), RuntimeLoraSlot{});
     if (rank <= 0) {
         err = "the adapter's rank is not positive";
+        return false;
+    }
+    if (rank > basalt::kernels::kLoraDeltaMaxRank) {
+        err = "the adapter's rank " + std::to_string(rank) + " exceeds the epilogue's shared-memory tile ("
+              + std::to_string(basalt::kernels::kLoraDeltaMaxRank) + ")";
         return false;
     }
     if (ra.dense.empty() && ra.experts.empty()) {

@@ -295,6 +295,17 @@ class CheckLoraAdapterTest(unittest.TestCase):
             self.assertTrue(ok2)
             self.assertIn("rank 2, alpha 2", "\n".join(lines2))
 
+    def test_rank_beyond_epilogue_tile_refused(self):
+        # The engine's epilogue holds a fixed shared-memory tile (kLoraDeltaMaxRank = 256); the validator
+        # mirrors the refusal so an oversized adapter is caught before the download.
+        with tempfile.TemporaryDirectory() as tmp:
+            b = AdapterBuilder(tmp)
+            pair = b.dense_pair("plain", 0, "self_attn.o_proj")
+            d = b.write(pair, metadata={"rank": "300", "alpha": "2"})
+            lines, ok = self.run_check(d)
+            self.assertFalse(ok)
+            self.assertIn("exceeds the epilogue's shared-memory tile (256)", "\n".join(lines))
+
     def test_missing_file_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             lines, ok = self.run_check(tmp)

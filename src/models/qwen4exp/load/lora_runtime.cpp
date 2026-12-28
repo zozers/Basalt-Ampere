@@ -100,10 +100,20 @@ bool place_runtime_lora(lrplan::RuntimeLoraImage& img, ResidentLoraAdapter& out,
     out.bytes = blob_bytes + 2 * slots_bytes;
     out.rank = out.image.rank;
     out.alpha = out.image.alpha;
+    int64_t lora_valid = 0, lora_valid_dense = 0, lora_valid_expert = 0;
+    for (const auto& s : out.image.slots) {
+        if (s.flags & lrplan::kSlotValid) {
+            ++lora_valid;
+            if (s.flags & lrplan::kSlotExpert) ++lora_valid_expert;
+            else ++lora_valid_dense;
+        }
+    }
     basalt::log::info(
         "basalt lora",
-        "resident runtime adapter: %zu tensors (rank %lld, scale %.4f), %.1f MiB on the card",
-        out.image.tensors.size(), (long long)out.rank, (double)out.image.scale, (double)out.bytes / 1048576.0);
+        "resident runtime adapter: %zu tensors (rank %lld, scale %.4f), %.1f MiB on the card; "
+        "slot table: %zu slots, %lld valid (%lld dense, %lld expert)",
+        out.image.tensors.size(), (long long)out.rank, (double)out.image.scale, (double)out.bytes / 1048576.0,
+        out.image.slots.size(), (long long)lora_valid, (long long)lora_valid_dense, (long long)lora_valid_expert);
     return true;
 }
 
@@ -198,6 +208,13 @@ bool set_runtime_lora_active(bool on, std::string& err) {
         return false;
     }
     g_lora_on = on;
+    {
+        int64_t valid = 0;
+        for (const auto& s : a.image.slots)
+            if (s.flags & lrplan::kSlotValid) ++valid;
+        basalt::log::info("basalt lora", "adapter switched %s; the on table holds %lld valid slot(s)",
+                          on ? "ON" : "OFF", (long long)valid);
+    }
     return true;
 }
 

@@ -42,8 +42,18 @@ Flow Request::execute() {
 Flow Request::admit_lora() {
     auto& session = runtime_.slot_session(runtime_.admit_slot >= 0 ? runtime_.admit_slot : 0);
     const int state = session.runtime_lora_state();
-    if (state < 0) return Flow::proceed;   // no runtime adapter: the field is inert
-    if ((state != 0) == req_lora) return Flow::proceed;   // the active table already holds this state
+    if (state < 0) {   // no runtime adapter: the field is inert
+        basalt::log::info("basalt lora", "request lora=%s: no runtime adapter resident, field inert",
+                          req_lora ? "on" : "off");
+        return Flow::proceed;
+    }
+    if ((state != 0) == req_lora) {   // the active table already holds this state
+        basalt::log::info("basalt lora", "request lora=%s: table already %s, no switch",
+                          req_lora ? "on" : "off", (state != 0) ? "on" : "off");
+        return Flow::proceed;
+    }
+    basalt::log::info("basalt lora", "request lora=%s: draining other slots, switching table %s -> %s",
+                      req_lora ? "on" : "off", (state != 0) ? "on" : "off", req_lora ? "on" : "off");
     for (;;) {   // other slots decode: their windows would flip with the table - wait for them to drain
         bool company = false;
         for (const BSlot& sl : runtime_.bs) {

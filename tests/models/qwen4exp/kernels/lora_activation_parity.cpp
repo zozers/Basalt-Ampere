@@ -43,6 +43,20 @@
 //
 //   4. An invalid slot makes each epilogue a no-op, bit-identically - the per-request toggle's off state.
 //
+//   5. ATTENTION (linear_attn.out_proj / self_attn.o_proj, `layer_ops.cpp` step 8).  The epilogue is called
+//      as lora_delta_epilogue(table, slot, x = b.y, x2 = nullptr, y = out): b.y is the FP32,
+//      PRE-QUANTIZATION activation - the float the base's q8_0/q8_K images were derived from, because the
+//      delta is the adapter's contribution - x2 is null (there is no gate/up pair on this site, unlike the
+//      shared expert), and the delta is ADDED ON TOP of the base matmul's output.  Checks: the premise (the
+//      fp32 activation IS the unrounded source of the q8_0 image the base reads - dequantizing that image
+//      differs from the fp32 at q8_0's lossy noise floor, not at 1e-4), the delta against an independent
+//      double reference of the fp32 activation, and the two rival wirings REQUIRED observable before the
+//      verdict is trusted: reading the QUANTIZED image instead of the fp32 (differs only at the q8_0 noise
+//      floor - a few percent, not a factor, because the activation is consumed directly here, not through a
+//      silu that amplifies operand errors - hence a lower floor than the shared expert's) and passing
+//      x2 = the same fp32 buffer on this null-x2 site (the kernel treats x as a gate and recomputes a
+//      product).  Plus the composition (the delta lands on top of a known nonzero base) and the off state.
+//
 // Tolerances: every delta/plane check is a rel-L1 against an independent double reference, bounded at 1e-4
 // (the kernels accumulate in fp32 and the grouped swiglu uses the fast __expf silu; the rivals differ by
 // factors, not percents - the observability thresholds are 0.5 and printed next to every verdict).  The
@@ -718,6 +732,130 @@ void section_experts() {
     cudaFree(d_tab); cudaFree(d_tab_off);
 }
 
+// ================================ 4. attention (linear_attn.out_proj / self_attn.o_proj) ================================
+// The dense fp32 site: the epilogue reads the FP32, PRE-QUANTIZATION activation directly (b.y - the float
+// the base's q8_0 image was derived from), x2 = null (no gate/up pair on this site), and the delta lands ON
+// TOP of the base matmul's output.  The base consumes a LOSSY q8_0 image of the same float, so the trap
+// here is not the wrong plane but the wrong PRECISION: the rival reads the dequantized q8_0 image instead
+// of the fp32.  That rival differs only at q8_0's noise floor (a few percent, not a factor) - the shared
+// expert's rival floor is higher because its activation passes through a silu that amplifies operand
+// errors; this site's activation is consumed directly.
+void section_attention() {
+    std::printf("\nattention (linear_attn.out_proj / self_attn.o_proj): fp32 pre-quant activation, x2=null, delta on top of the base\n");
+    const long long n_in = 256, n_out = 256;   // the activation width, standing in for ssm_value_dim / n_embd
+    std::mt19937 rng(5150);
+    std::normal_distribution<float> gauss(0.0f, 1.0f);
+
+    // ---- the fixture: the fp32 activation, biased positive (y >= 2).  The x2 trap below contrasts y with
+    // silu(y)*y; their difference silu(y)*y - y changes sign at y ~ 1.28, and a MIXED-SIGN difference cancels
+    // in the rank-2 projection, so the trap's separation becomes draw-dependent (measured 0.06-0.65 across
+    // seeds at a 0.5 bias - it would fail the 0.5 floor on some toolchains).  Biasing above the sign-change
+    // keeps the difference single-signed, so the separation is structural (0.60+ at every seed tested here)
+    // and the 0.5 floor below holds regardless of which standard library's normal_distribution runs it.
+    std::vector<float> y((size_t) n_in);
+    for (auto& v : y) v = std::fabs(gauss(rng)) + 2.0f;
+    float* d_y = dalloc<float>((size_t) n_in);
+    up(d_y, y);
+
+    // ---- THE PREMISE / the quantization that defines the site: the engine's own quantizer produces the
+    // q8_0 image the BASE matmul consumes, from this very buffer.  The premise is that the fp32 activation
+    // is the unrounded source of that image: an independent double dequantization of the image's own bytes
+    // must sit at q8_0's noise floor from the fp32 - q8_0 is LOSSY, so the bound is 5e-2, not 1e-4.  This
+    // is what makes the quantized-image trap below meaningful.
+    std::vector<uint8_t> hx0((size_t) (n_in / 32) * 34, 0);
+    uint8_t* d_yq0 = dalloc<uint8_t>(hx0.size());
+    k::quantize_q8_0(d_y, d_yq0, n_in, nullptr);
+    ck(cudaMemcpy(hx0.data(), d_yq0, hx0.size(), cudaMemcpyDeviceToHost), "read q8_0 image");
+    std::vector<float> dequant((size_t) n_in);
+    for (long long i = 0; i < n_in; ++i) dequant[(size_t) i] = (float) q8_0_host(hx0, i);
+    const double r_q = rel_l1(dequant, y);
+    std::printf("  %-40s %-12s the fp32 activation is the unrounded source of the q8_0 image the base reads (%.1f%% apart)\n",
+                "premise: the quantization that defines the site", r_q <= 5e-2 ? "yes" : "*** NO ***", r_q * 100);
+    if (!(r_q <= 5e-2)) ++g_fail;
+
+    // ---- the adapter: dense rank 2.  The call below is `layer_ops.cpp` step 8's, verbatim in shape:
+    // x = the fp32 b.y, x2 = null, landing on top of the base output.
+    DenseAb ab;
+    ab.rank = 2; ab.in = (int) n_in; ab.out = (int) n_out; ab.scale = 1.5f;
+    ab.a.assign((size_t) ab.rank * ab.in, 0.0f);
+    ab.b.assign((size_t) ab.out * ab.rank, 0.0f);
+    for (auto& v : ab.a) v = 0.1f * gauss(rng);
+    for (auto& v : ab.b) v = 0.1f * gauss(rng);
+    float *d_a = dalloc<float>(ab.a.size()), *d_b = dalloc<float>(ab.b.size());
+    up(d_a, ab.a); up(d_b, ab.b);
+    k::LoraSlot slot;
+    make_slot(slot, d_a, d_b, ab.rank, ab.in, ab.out, ab.scale, k::kLoraSlotValid);
+    k::LoraSlot* d_tab = d_table(slot);
+
+    const std::vector<float> want = dense_delta_ref(ab, y);        // the contract's operand: the fp32 activation
+    const std::vector<float> want_q = dense_delta_ref(ab, dequant);   // the rival's operand: the dequantized image
+
+    // ---- run A: a zeroed buffer, so the read-back IS the delta.
+    float* d_out = dalloc<float>((size_t) n_out);
+    k::lora_delta_epilogue(d_tab, 0, d_y, nullptr, d_out, nullptr);   // x = fp32 b.y, x2 = null, lands on out
+    const std::vector<float> got = down(d_out, (size_t) n_out);
+    const double r = rel_l1(got, want);
+    std::printf("  %-40s %-12s delta == s*B*(A*y) on the fp32 activation (rel %.2e)\n", "the epilogue's delta",
+                r <= 1e-4 ? "yes" : "*** NO ***", r);
+    if (!(r <= 1e-4)) ++g_fail;
+
+    // ---- THE TRAPS, asserted observable BEFORE the verdict above is trusted.  Trap 1 is the wrong
+    // precision: the epilogue reading the QUANTIZED image instead of the fp32 activation.  Because q8_0 is
+    // lossy this differs at the quantization-noise level - a few percent, NOT a factor - so the observable
+    // floor here is 1e-3, not the shared expert's 0.5: that site's activation passes through a silu that
+    // amplifies operand errors, this site's is consumed directly, so its noise floor is lower.  Trap 2 is
+    // the wrong x2: passing the SAME fp32 buffer as x2 on this null-x2 site makes the kernel treat x as a
+    // gate and recompute a product (silu(y)*y instead of y).  Compared directly against the x2=null run's
+    // own output - no second reference needed, so it cannot pass against either interpretation.
+    float* d_out2 = dalloc<float>((size_t) n_out);
+    k::lora_delta_epilogue(d_tab, 0, d_y, d_y, d_out2, nullptr);   // x2 = the same buffer: observably wrong here
+    const std::vector<float> got2 = down(d_out2, (size_t) n_out);
+    const double t1 = rel_l1(want, want_q);
+    const double t2 = rel_l1(got2, got);
+    std::printf("  %-40s %-12s fp32-vs-quantized-image rival differs by %.1f%% (q8_0 noise floor), x2=d_y rival %.1f%% apart\n",
+                "the traps are observable", t1 >= 1e-3 && t2 >= 0.5 ? "yes" : "*** NO ***", t1 * 100, t2 * 100);
+    if (!(t1 >= 1e-3 && t2 >= 0.5)) ++g_fail;
+
+    // ---- the composition: the delta lands ON TOP of the base matmul's output, like section_experts' -
+    // a known nonzero base goes in first, the epilogue adds into it, and every element's (after - before)
+    // must recover the reference delta within the addition's own rounding.
+    std::vector<float> base((size_t) n_out);
+    for (auto& v : base) v = 0.3f * gauss(rng);
+    up(d_out, base);
+    k::lora_delta_epilogue(d_tab, 0, d_y, nullptr, d_out, nullptr);
+    const std::vector<float> before = down(d_out, (size_t) n_out);
+    long badC = 0;
+    for (long long o = 0; o < n_out; ++o) {
+        const double meas = (double) before[(size_t) o] - (double) base[(size_t) o];
+        // The subtraction recovers the delta only to the addition's rounding, so the bound carries the
+        // delta's order noise (1e-3) PLUS the base's magnitude; this check pins the COMPOSITION, run A
+        // above pins the arithmetic.
+        const double tol = 1e-3 * std::fabs((double) want[(size_t) o]) +
+                           1e-5 * (1.0 + std::fabs((double) base[(size_t) o]));
+        if (!(std::fabs(meas - want[(size_t) o]) <= tol)) ++badC;
+    }
+    std::printf("  %-40s %-12s delta on top of the base output (%ld of %lld outside tol)\n",
+                "the delta lands on `out`", badC == 0 ? "yes" : "*** NO ***", badC, n_out);
+    if (!(badC == 0)) ++g_fail;
+
+    // ---- the off state: an invalid slot leaves a fresh buffer bit-identically zero.
+    k::LoraSlot off_slot = slot;
+    off_slot.flags = 0;
+    k::LoraSlot* d_tab_off = d_table(off_slot);
+    float* d_off = dalloc<float>((size_t) n_out);
+    k::lora_delta_epilogue(d_tab_off, 0, d_y, nullptr, d_off, nullptr);
+    const std::vector<float> zero_ref((size_t) n_out, 0.0f);
+    const std::vector<float> got_off = down(d_off, (size_t) n_out);
+    const bool noop = std::memcmp(got_off.data(), zero_ref.data(), zero_ref.size() * sizeof(float)) == 0;
+    std::printf("  %-40s %-12s invalid slot changes nothing\n", "the toggle's off state",
+                noop ? "bit-identical" : "*** FAIL ***");
+    if (!noop) ++g_fail;
+
+    cudaFree(d_a); cudaFree(d_b); cudaFree(d_y); cudaFree(d_yq0);
+    cudaFree(d_out); cudaFree(d_out2); cudaFree(d_off);
+    cudaFree(d_tab); cudaFree(d_tab_off);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -730,6 +868,7 @@ int main(int argc, char** argv) {
     section_shared_nonfused();
     section_shared_fused();
     section_experts();
+    section_attention();
 
     std::printf("\nlora_activation_parity: %d failures\n", g_fail);
     if (g_fail) return 1;

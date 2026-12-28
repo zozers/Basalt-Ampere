@@ -37,6 +37,10 @@ DENSE_RULES = {
     "mlp.shared_expert.down_proj": "blk.{}.ffn_down_shexp.weight",
 }
 
+# The dense modules the engine's decode delta epilogue actually hooks (runtime_lora_rule_hooked in
+# lora_runtime_plan.hpp); the rest would be mapped into a slot nothing reads, and the engine refuses them.
+HOOKED_MODULES = {"linear_attn.out_proj", "self_attn.o_proj", "mlp.shared_expert.down_proj"}
+
 KEY_RE = re.compile(r"^(?:model\.)?(?:language_model\.)?layers\.(\d+)\.(.+)\.lora_([AB])$")
 WRAPPER = "base_model.model."
 SUFFIX = ".weight"
@@ -201,6 +205,13 @@ def check(adapter_dir, n_layers=None, geo=None):
             continue
         if module not in DENSE_RULES and module not in ("mlp.experts", "mlp.experts.base_layer"):
             refusals.append(f"{kname}: module '{module}' is not a runtime merge target")
+            continue
+        elif module in DENSE_RULES and module not in HOOKED_MODULES:
+            # The engine's decode epilogue hooks only three dense rules (runtime_lora_rule_hooked in
+            # lora_runtime_plan.hpp); anything else would be mapped into a slot nothing reads.
+            refusals.append(
+                f"{kname}: the runtime decode path has no delta hook for module '{module}' - the delta "
+                f"would be mapped but inert; load it with v1 --lora (static merge) instead")
             continue
         slot = (layer, module, half)
         if slot in seen:

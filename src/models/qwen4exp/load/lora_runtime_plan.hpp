@@ -52,6 +52,18 @@ inline constexpr int64_t runtime_lora_slot_count(int64_t n_layers) {
 inline constexpr int64_t dense_slot_index(int64_t rule_idx, int64_t layer, int64_t n_layers) {
     return rule_idx * n_layers + layer;
 }
+
+// The dense rules the decode delta epilogue actually hooks (Phase 2): linear_attn.out_proj -> ssm_out
+// (layer_ops.cpp), self_attn.o_proj -> attn_output (layer_run.cpp), mlp.shared_expert.down_proj ->
+// ffn_down_shexp (moe_shared). Every other kRules module - q/k/v_proj, in_proj_qkv/z, shared gate/up -
+// has no decode hook yet; an adapter targeting one would get a mapped-but-inert slot, so the builder
+// refuses it by name (v1 --lora's static merge covers those modules today). The expert tensors hook the
+// grouped down path and are not subject to this check.
+inline bool runtime_lora_rule_hooked(const lora_internal::ModuleRule& rule) {
+    const std::string s = rule.suffix;
+    return s == "linear_attn.out_proj" || s == "self_attn.o_proj" || s == "mlp.shared_expert.down_proj";
+}
+
 inline constexpr int64_t expert_slot_index(int64_t layer, int64_t n_layers) {
     return runtime_lora_rule_count() * n_layers + layer;
 }
@@ -83,6 +95,29 @@ struct RuntimeLoraImage {
                               // free of the conversation store's dependencies)
     uint64_t bytes() const { return blob.size() + slots.size() * sizeof(RuntimeLoraSlot); }
 };
+
+// The start-path coverage check. The builder maps every kRules module and permutes it correctly, but the
+// decode epilogue only hooks three of them; an adapter carrying a delta for any other mapped rule would
+// start with a silently inert slot - a wrong model, not a smaller one. This names the first offender; the
+// load path refuses on it before anything is read or uploaded, and tools/check_lora_adapter.py mirrors
+// the refusal so the file is caught before the download.
+inline bool runtime_lora_unhooked_targets(const RuntimeLoraImage& img, std::string& err) {
+    const int64_t nl = img.n_layers;
+    for (int64_t rule = 0; rule < runtime_lora_rule_count(); ++rule) {
+        const auto& krule = lora_internal::kRules[(size_t)rule];
+        if (runtime_lora_rule_hooked(krule)) continue;
+        for (int64_t layer = 0; layer < nl; ++layer) {
+            const RuntimeLoraSlot& s = img.slots[(size_t)dense_slot_index(rule, layer, nl)];
+            if ((s.flags & kSlotValid) != 0u) {
+                err = lora_internal::canonical_name(krule, layer) +
+                      ": the runtime decode path has no delta hook for " + krule.suffix +
+                      " - the delta would be mapped but inert; load it with v1 --lora (static merge) instead";
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 inline uint64_t align_up_256(uint64_t n) { return (n + 255u) & ~255ull; }
 

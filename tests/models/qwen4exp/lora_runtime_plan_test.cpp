@@ -257,6 +257,34 @@ static void refusals() {
     check(!lrplan::build_runtime_lora_image(ra, entries, empty_buf, 0, g, 2, 2.0, img, err),
           "gate_up pair refused at the builder");
     check_err(err, "never a site", "the gate_up refusal says why");
+    // A dense pair for a rule the decode epilogue does not hook (q_proj) plans and permutes like any
+    // other - the builder's math is generic - but the start-path coverage check refuses it: a mapped
+    // but inert slot would be a silently wrong model, not a smaller one.
+    const std::string qk = "model.layers.0.self_attn." + std::string("q_proj");
+    const fs::path cd = d / "cov";
+    fs::create_directories(cd);
+    const std::string st3 = (cd / "c.safetensors").string();
+    check(fx::write_safetensors(st3, {spec(qk + ".lora_A.weight", "F32", {2, 8}, rf::flat_values(16, 7u)),
+                                      spec(qk + ".lora_B.weight", "F32", {16, 2}, rf::flat_values(32, 8u))},
+                                "{\"rank\": \"2\", \"alpha\": \"2\"}", err),
+          "q_proj file writes");
+    lrplan::RuntimeLoraImage img3;
+    check(lrplan::plan_runtime_lora(st3, g, img3, err), "q_proj plans");
+    std::string cerr;
+    check(lrplan::runtime_lora_unhooked_targets(img3, cerr), "unhooked target detected");
+    check_err(cerr, "no delta hook for self_attn.q_proj", "the coverage refusal names the module and the way out");
+    // an image whose targets are all hooked passes the coverage check
+    const std::string okm = "model.layers.0.self_attn." + std::string("o_proj");
+    const std::string st4 = (cd / "d.safetensors").string();
+    check(fx::write_safetensors(st4, {spec(okm + ".lora_A.weight", "F32", {2, 8}, rf::flat_values(16, 9u)),
+                                      spec(okm + ".lora_B.weight", "F32", {16, 2}, rf::flat_values(32, 10u))},
+                                "{\"rank\": \"2\", \"alpha\": \"2\"}", err),
+          "o_proj file writes");
+    lrplan::RuntimeLoraImage img4;
+    check(lrplan::plan_runtime_lora(st4, g, img4, err), "o_proj plans");
+    cerr.clear();
+    check(!lrplan::runtime_lora_unhooked_targets(img4, cerr), "hooked target passes coverage");
+    check(cerr.empty(), "no error on the covered path");
     fs::remove_all(d);
 }
 

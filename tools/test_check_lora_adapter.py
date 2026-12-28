@@ -295,6 +295,27 @@ class CheckLoraAdapterTest(unittest.TestCase):
             self.assertTrue(ok2)
             self.assertIn("rank 2, alpha 2", "\n".join(lines2))
 
+    def test_unhooked_module_refused(self):
+        # The decode epilogue hooks only out_proj/o_proj/down_proj (and experts); an adapter targeting
+        # q_proj would get a mapped-but-inert delta, so the engine refuses it by name.
+        with tempfile.TemporaryDirectory() as tmp:
+            b = AdapterBuilder(tmp)
+            pair = b.dense_pair("plain", 0, "self_attn.q_proj")
+            d = b.write(pair)
+            lines, ok = self.run_check(d)
+            self.assertFalse(ok)
+            self.assertIn("no delta hook for module 'self_attn.q_proj'", "\n".join(lines))
+
+    def test_unknown_module_refused_without_crash(self):
+        # Regression: an unknown module used to fall through to DENSE_RULES[module] and KeyError.
+        with tempfile.TemporaryDirectory() as tmp:
+            b = AdapterBuilder(tmp)
+            pair = b.dense_pair("plain", 0, "embed_tokens")
+            d = b.write(pair)
+            lines, ok = self.run_check(d)
+            self.assertFalse(ok)
+            self.assertIn("is not a runtime merge target", "\n".join(lines))
+
     def test_rank_beyond_epilogue_tile_refused(self):
         # The engine's epilogue holds a fixed shared-memory tile (kLoraDeltaMaxRank = 256); the validator
         # mirrors the refusal so an oversized adapter is caught before the download.

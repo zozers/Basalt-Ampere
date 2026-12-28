@@ -20,6 +20,7 @@
 #include "basalt/kernels/f16_bits.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -67,7 +68,7 @@ inline bool to_fp32(const std::vector<uint8_t>& buf, uint64_t data_base, const E
             uint32_t w = 0;
             for (int b = 0; b < 4; ++b) w |= (uint32_t)p[4 * i + b] << (8 * b);
             float f;
-            __builtin_memcpy(&f, &w, 4);
+            std::memcpy(&f, &w, 4);
             out[i] = f;
         }
         return true;

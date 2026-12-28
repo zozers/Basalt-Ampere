@@ -8,6 +8,7 @@
 #include "basalt/kernels/f16_bits.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -22,7 +23,7 @@ inline std::vector<uint8_t> f32_payload(const std::vector<float>& vals) {
     std::vector<uint8_t> out(vals.size() * 4);
     for (size_t i = 0; i < vals.size(); ++i) {
         uint32_t w = 0;
-        __builtin_memcpy(&w, &vals[i], 4);
+        std::memcpy(&w, &vals[i], 4);
         out[4 * i] = (uint8_t)(w & 0xFF);
         out[4 * i + 1] = (uint8_t)((w >> 8) & 0xFF);
         out[4 * i + 2] = (uint8_t)((w >> 16) & 0xFF);

@@ -51,6 +51,10 @@ inline bool to_fp32(const std::vector<uint8_t>& buf, uint64_t data_base, const E
         err = "dtype " + e.dtype;
         return false;
     }
+    if (e.end < e.begin) {
+        err = "its byte range is inverted";
+        return false;
+    }
     const size_t n = (size_t)(e.end - e.begin);
     if (n % (size_t)es != 0) {
         err = "its byte count does not match its dtype";
@@ -134,6 +138,7 @@ struct ExpertGeometry {
 inline bool entry_all_zeros(const std::vector<uint8_t>& buf, uint64_t data_base, const Entry& e) {
     const int es = dtype_elem_size(e.dtype);
     if (es == 0) return false;
+    if (e.end < e.begin) return false;
     const size_t n = (size_t)(e.end - e.begin);
     if (n % (size_t)es != 0) return false;
     const uint8_t* p = buf.data() + data_base + e.begin;
@@ -171,6 +176,7 @@ struct RuntimeAdapter {
 inline bool collect_runtime(const std::map<std::string, Entry>& entries, int64_t n_layers,
                             const ExpertGeometry& geo, const std::vector<uint8_t>& buf, uint64_t data_base,
                             RuntimeAdapter& out, std::string& err) {
+    out = RuntimeAdapter{};   // a reused out must not carry a previous file's pairs into this file's checks
     for (const auto& kv : entries) {
         const std::string& key = kv.first;
         KeyPart kp;
@@ -280,6 +286,11 @@ inline bool runtime_pair_ok(const std::string& canon, const Entry& ae, const Ent
               "; the runtime path merges F32, BF16 and F16";
         return false;
     }
+    if (ae.dtype != be.dtype) {
+        err = canon + ": its A/B matrices are " + ae.dtype + "/" + be.dtype +
+              "; a pair's halves must share one dtype";
+        return false;
+    }
     if (ae.shape.size() != 2 || ae.shape[0] != rank || ae.shape[1] != in) {
         err = canon + ": A is [" + std::to_string(ae.shape.size() > 0 ? ae.shape[0] : -1) + ", " +
               std::to_string(ae.shape.size() > 1 ? ae.shape[1] : -1) + "], expected [rank=" + std::to_string(rank) +
@@ -311,6 +322,11 @@ inline bool expert_pair_ok(const std::string& what, const Entry& ae, const Entry
     if (!runtime_dtype_ok(ae.dtype, err) || !runtime_dtype_ok(be.dtype, err)) {
         err = what + ": its A/B matrices are " + ae.dtype + "/" + be.dtype +
               "; the runtime path merges F32, BF16 and F16";
+        return false;
+    }
+    if (ae.dtype != be.dtype) {
+        err = what + ": its A/B matrices are " + ae.dtype + "/" + be.dtype +
+              "; a pair's halves must share one dtype";
         return false;
     }
     const int64_t E = geo.n_expert;

@@ -10,7 +10,6 @@
 #include "lora_runtime.hpp"
 
 #include "basalt/log.hpp"
-#include "basalt/models/qwen4exp/decode/lora_hooks.hpp"
 
 #include <cuda_runtime.h>
 
@@ -153,13 +152,6 @@ void free_runtime_lora(ResidentLoraAdapter& a) {
     a.bytes = 0;
 }
 
-ResidentLoraAdapter& resident_lora_slot() {
-    static ResidentLoraAdapter slot;
-    return slot;
-}
-
-bool resident_lora_placed() { return resident_lora_slot().d_blob != nullptr; }
-
 void place_resident_lora(ResidentLoraAdapter&& a) {
     ResidentLoraAdapter& s = resident_lora_slot();
     free_runtime_lora(s);
@@ -209,38 +201,5 @@ bool set_runtime_lora_active(bool on, std::string& err) {
 }
 
 bool runtime_lora_active() { return g_lora_on; }
-
-// ================================ THE DECODE HOOKS' VIEW ================================
-//
-// The engine-global active table and the host-side slot queries the decode hooks gate on. See
-// decode/lora_hooks.hpp for the contract; the queries read the resident adapter's HOST image, so a site
-// the adapter does not target costs one cached load and no launch.
-
-namespace {
-const lora_runtime_plan::RuntimeLoraSlot* g_engine_lora_active = nullptr;
-}  // namespace
-
-const lora_runtime_plan::RuntimeLoraSlot* engine_lora_active_slots() { return g_engine_lora_active; }
-void set_engine_lora_active_slots(const lora_runtime_plan::RuntimeLoraSlot* p) { g_engine_lora_active = p; }
-
-int64_t resident_lora_dense_slot(const char* module_suffix, int64_t layer) {
-    if (!resident_lora_placed()) return -1;
-    const lrplan::RuntimeLoraImage& img = resident_lora_slot().image;
-    if (layer < 0 || layer >= img.n_layers) return -1;
-    const int64_t rule = lrplan::runtime_lora_rule_index(module_suffix);
-    if (rule < 0) return -1;
-    const int64_t sl = lrplan::dense_slot_index(rule, layer, img.n_layers);
-    const auto& s = img.slots[(size_t) sl];
-    return (s.flags & lrplan::kSlotValid) != 0u ? sl : -1;
-}
-
-int64_t resident_lora_expert_slot(int64_t layer) {
-    if (!resident_lora_placed()) return -1;
-    const lrplan::RuntimeLoraImage& img = resident_lora_slot().image;
-    if (layer < 0 || layer >= img.n_layers) return -1;
-    const int64_t sl = lrplan::expert_slot_index(layer, img.n_layers);
-    const auto& s = img.slots[(size_t) sl];
-    return (s.flags & lrplan::kSlotValid) != 0u ? sl : -1;
-}
 
 }  // namespace basalt::models::qwen4exp

@@ -5,6 +5,7 @@
 #include "models/qwen4exp/cli/options.hpp"
 #include "models/qwen4exp/load/engine_local.hpp"
 #include "models/qwen4exp/load/lora_internal.hpp"
+#include "models/qwen4exp/load/lora_runtime.hpp"
 #include "models/qwen4exp/meta.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
@@ -99,15 +100,33 @@ public:
     // restored under another, so what the merge consumed joins the disk store's identity - the hash of exactly the
     // bytes read during load plus the effective rank and alpha. Without that snapshot (identity queried before any
     // merge ran) the disk tier stays off rather than name weights nothing merged.
+    // --lora-runtime keeps the adapter off the weights (the decode epilogue applies it per request), but the file's
+    // bytes still steer every decode window the conversation's state is computed from: its snapshot's hash and
+    // effective configuration join the identity the same way, and a flag the load could not honour (no adapter
+    // resident) names nothing - the disk tier stays off rather than restore state the file did not steer
+    // (worklog 4d: the runtime adapter's file_hash must reach the identity words).
     bool adapter_identity(const program::CommonOptions& o, std::string& words, std::string& err) const override {
         const auto& qo = static_cast<const Options&>(o);
-        if (qo.lora_path.empty()) return true;
-        const std::optional<lora_internal::AppliedAdapter> snap = lora_internal::applied_adapter();
-        if (!snap) {
-            err = "the LoRA adapter " + qo.lora_path + " left no merge snapshot to identify";
-            return false;
+        std::string w;
+        if (!qo.lora_path.empty()) {
+            const std::optional<lora_internal::AppliedAdapter> snap = lora_internal::applied_adapter();
+            if (!snap) {
+                err = "the LoRA adapter " + qo.lora_path + " left no merge snapshot to identify";
+                return false;
+            }
+            w = lora_internal::applied_adapter_words(*snap);
         }
-        words = lora_internal::applied_adapter_words(*snap);
+        if (!qo.lora_runtime_path.empty()) {
+            if (!resident_lora_placed()) {
+                err = "the runtime LoRA adapter " + qo.lora_runtime_path + " is not resident to identify";
+                return false;
+            }
+            const ResidentLoraAdapter& a = resident_lora_slot();
+            if (!w.empty()) w += " ";
+            w += "lora-runtime " + std::to_string(a.file_hash) + " rank " + std::to_string(a.rank)
+                 + " alpha " + lora_internal::num_to_words(a.alpha);
+        }
+        words = w;
         return true;
     }
     // The verifier includes the extra rows for prompt lookup. A pack's drafter defaults to 8.

@@ -26,9 +26,9 @@ cmake --build build -j
 It also makes the build compile the test programs, so the first build is longer.
 
 **Windows / Visual Studio:** that generator is multi-config — it *ignores* `-DCMAKE_BUILD_TYPE`, so
-build with `cmake --build build --config Release` (binaries land in `build/Release/`) and add
-`-C Release` to every `ctest` command below (e.g. `ctest --test-dir build -C Release -R "lora"
---output-on-failure`). The plain commands assume a Makefiles/Ninja generator.
+build with `cmake --build build --config Release` (binaries land in `build/Release/`). The `ctest`
+commands below already carry `-C Release` (required for multi-config generators; on a
+Makefiles/Ninja generator it is a no-op you can drop).
 
 **`-DCMAKE_CUDA_ARCHITECTURES=86` is not optional** (AGENTS.md): without it the build silently
 targets `sm_120` and the engine then refuses your Ampere card as its main GPU. The Dockerfile
@@ -39,7 +39,7 @@ Green: the build completes; `basalt` (and `basalt-bench`) exist under the build 
 ## 2. Host tests — gate G1 + the loader half of G2
 
 ```sh
-ctest --test-dir build -R "lora" --output-on-failure
+ctest --test-dir build -C Release -R "lora" --output-on-failure
 ```
 
 Green: 7 tests pass — `qwen4exp_lora_{positive,negative,differential}` (v1 merge) and
@@ -58,7 +58,7 @@ counts — for blaschkelabs LowDrift expect 208 tensors, 52 dense + 26 expert pa
 ## 3. Conversation-cache suites (the 4d cache-identity change)
 
 ```sh
-ctest --test-dir build -R "conversation|header" --output-on-failure
+ctest --test-dir build -C Release -R "conversation|header" --output-on-failure
 ```
 
 Green: `core_header_tests`, `program_header_tests`, `conversation_store_test`,

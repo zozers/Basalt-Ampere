@@ -255,16 +255,24 @@ if (!w_sgate->native_data || !w_sup->native_data) {
         err = v.name("shared_expert") + ": " + error.what();
         return false;
     }
-    // Runtime LoRA: the shared expert's down delta. The fused kernel never materialises silu(gate) * up,
-    // but the float planes persist in the scratch at the offsets shared_expert.hpp publishes; the epilogue
-    // recomputes the product from them with the kernel's own fast silu.
+    // Runtime LoRA: the shared expert's down delta. WHICH plane holds the activation depends on the path
+    // shared_expert took. The fused down (native_down) never materialises silu(gate) * up and leaves the raw
+    // gate/up planes intact, so the epilogue recomputes the product from them. The NON-fused path runs an
+    // in-place swiglu (native_swiglu_kernel / swiglu_kernel) that writes the product back over the gate
+    // plane - there the gate plane IS silu(gate)*up and must be consumed directly (x2 = nullptr); passing
+    // the up plane as well would make the kernel compute silu(product)*up, feeding the adapter a
+    // double-silu'd wrong activation. native_down is reproduced here exactly as shared_expert.cu decides it.
     if (const int64_t sl =
             basalt::models::qwen4exp::resident_lora_dense_slot("mlp.shared_expert.down_proj", layer);
         sl >= 0) {
         uint8_t* sp = (uint8_t*) b.sh_scratch;
+        const bool fused_down =
+            native.down_data != nullptr && basalt::kernels::native_mmvq_supported(native.down_type);
         basalt::kernels::lora_delta_epilogue(basalt::models::qwen4exp::engine_lora_active_slots(), sl,
                                              (float*) sp,
-                                             (float*) (sp + basalt::kernels::shared_expert_up_offset(g.n_ff)),
+                                             fused_down
+                                                 ? (float*) (sp + basalt::kernels::shared_expert_up_offset(g.n_ff))
+                                                 : nullptr,
                                              b.shared, stream);
     }
     return true;

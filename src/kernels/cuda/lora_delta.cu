@@ -75,9 +75,13 @@ __global__ void lora_delta_dense_kernel(const LoraSlot* __restrict__ slots, int6
     }
 }
 
-/// Block `h` = hit `h`: the expert's delta from the fused tensors, its activation recomputed from the
-/// hit's gate/up planes, added into the hit list's own output row so the combine sums it in like any
-/// other expert output. The B read is PEFT's strided column gather - element (o, k, e) of B_f lives at
+/// Block `h` = hit `h`: the expert's delta from the fused tensors, added into the hit list's own output
+/// row so the combine sums it in like any other expert output. The activation is the hit's SwiGLU
+/// product, which the grouped expert kernel leaves GATE-MAJOR in the scratch: gu_kernel writes every
+/// hit's gate rows contiguous from 0 and its up rows from n_hits*ff, then the in-place swiglu writes
+/// silu(gate)*up back over the gate region - so hit h's product sits at `x_base + h*ff` and is read
+/// directly, with no re-silu (re-silu'ing it, or reading a per-hit [gate|up] pair, feeds the adapter a
+/// wrong activation). The B read is PEFT's strided column gather - element (o, k, e) of B_f lives at
 /// o * rank * n_expert + k * n_expert + e.
 __global__ void lora_delta_experts_kernel(const LoraSlot* __restrict__ slots, int64_t slot_idx,
                                           const int32_t* __restrict__ e_ids, const int32_t* __restrict__ ids,
@@ -106,12 +110,11 @@ __global__ void lora_delta_experts_kernel(const LoraSlot* __restrict__ slots, in
     const float* A = reinterpret_cast<const float*>(static_cast<uintptr_t>(s.a_ptr)) +
                     (size_t) e * (size_t) rank * (size_t) in;   // the expert's contiguous rows
     const float* B = reinterpret_cast<const float*>(static_cast<uintptr_t>(s.b_ptr));
-    const float* x = x_base + (size_t) h * (size_t) (2 * ff);   // the hit's gate plane
-    const float* x2 = x + (size_t) ff;                          // and its up plane
+    const float* x = x_base + (size_t) h * (size_t) ff;   // the hit's SwiGLU product (gate-major, post-swiglu)
     for (int k = 0; k < rank; ++k) {
         float acc = 0.0f;
         for (int i = threadIdx.x; i < in; i += blockDim.x)
-            acc += A[(size_t) k * (size_t) in + (size_t) i] * (silu_f32(x[i]) * x2[i]);
+            acc += A[(size_t) k * (size_t) in + (size_t) i] * x[i];
         for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xFFFFFFFFu, acc, off);
         if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = acc;
         __syncthreads();

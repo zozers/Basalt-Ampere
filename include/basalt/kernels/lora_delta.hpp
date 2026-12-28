@@ -49,9 +49,12 @@ inline constexpr int kLoraDeltaMaxRank = 256;
 /// output row, so the launch is latency-bound and the machine is not the constraint.
 ///
 /// `h` is the activation the site's matmul consumed, in FP32: `x` when `x2` is null, else the SwiGLU
-/// product `silu(x) * x2` - the shared expert and the routed experts never materialise that product (their
-/// down projections fuse it), but the float gate/up planes persist in their scratch, so the epilogue
-/// recomputes it with the same fast silu their own kernels use. `x` and `y` are the site's own buffers at
+/// product `silu(x) * x2`. What the caller passes depends on what its matmul left behind: the attention
+/// out-projections hand over the pre-quant activation with `x2` null; the shared expert's FUSED down leaves
+/// the raw gate/up planes intact, so the caller hands both planes and the epilogue recomputes the product
+/// with the same fast silu their own kernels use - but its NON-fused down runs an in-place swiglu that
+/// leaves the product in the gate plane, so the caller hands that plane with `x2` null (recomputing from it
+/// would double-silu). `x` and `y` are the site's own buffers at
 /// fixed addresses - the graphs captured those pointers, and the base matmul's launch precedes this one in
 /// the captured stream.
 void lora_delta_epilogue(const LoraSlot* d_slots, int64_t slot, const float* x, const float* x2, float* y,
@@ -59,9 +62,11 @@ void lora_delta_epilogue(const LoraSlot* d_slots, int64_t slot, const float* x, 
 
 /// The routed experts' down delta for one token's hit list, ONE launch over all hits. No-op when the slot
 /// is invalid. Block `h` handles hit `h`: its expert is `e_ids[h]` when staged, else `ids[dst[h]]`
-/// (gathered from the layer's on-device routed ids); its activation is the SwiGLU product of the hit's
-/// gate/up planes at `x_base + h * 2 * ff` (up plane at `+ ff`); its output row is `out_base + dst[h] * H`
-/// - the hit list's own rows, so the delta lands before the combine sums it in.
+/// (gathered from the layer's on-device routed ids); its activation is the hit's SwiGLU product, which the
+/// grouped expert kernel leaves GATE-MAJOR in the scratch - hit h's product at `x_base + h * ff` (the
+/// in-place swiglu wrote silu(gate)*up over the gate region) - read directly, with no re-silu; its output
+/// row is `out_base + dst[h] * H` - the hit list's own rows, so the delta lands before the combine sums it
+/// in.
 ///
 /// `n_hits_dev` selects the count source: null reads the host's `n_hits` (the uncaptured host decode path,
 /// grid = n_hits); non-null reads the device count (the captured token graph launches `grid` blocks - the

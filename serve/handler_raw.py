@@ -86,6 +86,10 @@ class RawRoutes:
         lo, hi = s.get("dynatemp_min"), s.get("dynatemp_max")
         if _num(lo) and _num(hi) and float(lo) > float(hi):
             raise ValueError("dynatemp_min must not exceed dynatemp_max")
+        # the entry's runtime adapter, off only when the request says so (the engine applies it until an
+        # "off"); not a sampler, but it rides the same dict to the engine's line, so it is validated with the rest
+        if g("lora") is not None:
+            s["lora"] = g("lora")
         checked_sampling(s)
         self.svc.require_more_samplers(s)
         # koboldcpp's field is singular, the horde's plural; both name the same thing

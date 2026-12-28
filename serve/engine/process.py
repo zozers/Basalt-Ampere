@@ -815,6 +815,10 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             keys += " relax=0"
         elif _number(rd):
             keys += f" relax={float(rd)!r}"
+        # the entry's runtime adapter: off only when the request says so - the engine applies the resident
+        # adapter until a "lora=off", and an absent field keeps it applied (worklog 4c)
+        if sampling.get("lora") is False:
+            keys += " lora=off"
         gram = grammar_key(sampling.get(GRAMMAR_KEY))
         gp = gprompt_key(sampling.get(GPROMPT_KEY)) if gram else ""
         reply = sampling.get(REPLY_KEY)

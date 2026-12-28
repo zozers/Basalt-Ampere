@@ -644,6 +644,9 @@ def checked_sampling(req: dict) -> None:
     sf_mode = req.get("script_filter")
     if sf_mode is not None and sf_mode not in ("off", "auto", "ban-cjk", "ban-latin"):
         raise ValueError(f"script_filter: expected 'off', 'auto', 'ban-cjk' or 'ban-latin', not {sf_mode!r}")
+    lora = req.get("lora")
+    if lora is not None and not isinstance(lora, bool):
+        raise ValueError(f"lora: expected a boolean, not {lora!r}")
     m = req.get("mirostat")
     if m is not None and _num(m) and m > 0:
         raise ValueError("mirostat: not supported (its state spans the reply, which the speculative windows "

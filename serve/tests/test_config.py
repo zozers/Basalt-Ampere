@@ -955,6 +955,19 @@ class Startup(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "script_filter"):
             checked_sampling({"script_filter": "invalid"})
 
+    def test_lora(self):
+        from serve.config import checked_sampling
+        from serve.engine.process import ProcessEngine
+        checked_sampling({"lora": True})
+        checked_sampling({"lora": False})
+        checked_sampling({"lora": None})
+        self.assertNotIn("lora=", ProcessEngine.sampling_keys({"lora": True}))
+        self.assertNotIn("lora=", ProcessEngine.sampling_keys({}))
+        self.assertIn("lora=off", ProcessEngine.sampling_keys({"lora": False}))
+        for bad in ("off", "on", 0, 1, [], {}):
+            with self.assertRaisesRegex(ValueError, "lora"):
+                checked_sampling({"lora": bad})
+
     def test_peer_reserve_mib_list_and_scalar(self):
         from serve.config import engine_words
         self.assertEqual(engine_words("peer-reserve-mib", 450), ["--peer-reserve-mib", "450"])

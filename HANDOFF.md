@@ -21,6 +21,11 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86
 cmake --build build -j
 ```
 
+**Windows / Visual Studio:** that generator is multi-config — it *ignores* `-DCMAKE_BUILD_TYPE`, so
+build with `cmake --build build --config Release` (binaries land in `build/Release/`) and add
+`-C Release` to every `ctest` command below (e.g. `ctest --test-dir build -C Release -R "lora"
+--output-on-failure`). The plain commands assume a Makefiles/Ninja generator.
+
 **`-DCMAKE_CUDA_ARCHITECTURES=86` is not optional** (AGENTS.md): without it the build silently
 targets `sm_120` and the engine then refuses your Ampere card as its main GPU. The Dockerfile
 defaults to `sm_86` if you prefer the container path.

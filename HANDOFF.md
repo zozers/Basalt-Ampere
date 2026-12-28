@@ -1,6 +1,6 @@
 # Hand-off: runtime LoRA on your PC
 
-Basalt-Ampere, branch `lora-runtime` (based on `ampere-sm86` @ `c2848e8`).
+Basalt-Ampere, branch `lora-runtime` (based on `ampere-sm86` @ `fb32b5b`).
 All commands below run from the repo root (the `Basalt-Ampere/` directory).
 One PEFT LoRA adapter per model entry (`lora-runtime`), applied per request (`"lora": false` opts
 out), MTP speculative decoding preserved. Everything host-verifiable was verified on the dev box;

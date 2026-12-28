@@ -408,6 +408,11 @@ int weights(Context& context) {
                 set_engine_lora_active_slots(nullptr);
                 return false;
             }
+            // The adapter starts applied; the per-request on/off toggle flips which table sits in d_active.
+            if (!init_runtime_lora_toggle(d_active, e)) {
+                set_engine_lora_active_slots(nullptr);
+                return false;
+            }
             return true;
         });
     }

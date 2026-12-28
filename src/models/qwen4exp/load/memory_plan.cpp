@@ -545,7 +545,9 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         std::string rerr;
         if (lora_runtime_plan::plan_runtime_lora(o.lora_runtime_path, g, resident, rerr)) {
             c.weights += core::cuda_malloc_bytes(resident.image.blob.size());
-            c.weights += core::cuda_malloc_bytes(
+            // Both slot tables: the "on" table (the adapter's slots) and the "off" table (validity cleared)
+            // that the per-request toggle copies in - two allocations, each rounded on its own.
+            c.weights += 2 * core::cuda_malloc_bytes(
                 resident.image.slots.size() * sizeof(lora_runtime_plan::RuntimeLoraSlot));
         }
     }

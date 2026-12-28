@@ -66,10 +66,30 @@ bool place_runtime_lora(lrplan::RuntimeLoraImage& img, ResidentLoraAdapter& out,
         return false;
     }
 
+    // The "off" table: the same records with the validity flag cleared, so a per-request toggle can flip
+    // the delta off without re-capturing - the captured kernels early-exit on a cleared flag.
+    std::vector<lrplan::RuntimeLoraSlot> slots_off = slots;
+    for (lrplan::RuntimeLoraSlot& s : slots_off) s.flags &= ~lrplan::kSlotValid;
+    void* d_slots_off = nullptr;
+    if (cudaMalloc(&d_slots_off, (size_t)slots_bytes) != cudaSuccess) {
+        cudaFree(d_blob);
+        cudaFree(d_slots);
+        err = "the card could not hold the runtime adapter's off slot table";
+        return false;
+    }
+    if (cudaMemcpy(d_slots_off, slots_off.data(), (size_t)slots_bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+        cudaFree(d_blob);
+        cudaFree(d_slots);
+        cudaFree(d_slots_off);
+        err = "uploading the runtime adapter's off slot table failed";
+        return false;
+    }
+
     // Everything written must be visible before any graph captures or the first request reads it.
     if (cudaDeviceSynchronize() != cudaSuccess) {
         cudaFree(d_blob);
         cudaFree(d_slots);
+        cudaFree(d_slots_off);
         err = "the adapter did not settle on the card";
         return false;
     }
@@ -77,7 +97,8 @@ bool place_runtime_lora(lrplan::RuntimeLoraImage& img, ResidentLoraAdapter& out,
     out.image = std::move(img);
     out.d_blob = d_blob;
     out.d_slots = d_slots;
-    out.bytes = blob_bytes + slots_bytes;
+    out.d_slots_off = d_slots_off;
+    out.bytes = blob_bytes + 2 * slots_bytes;
     out.rank = out.image.rank;
     out.alpha = out.image.alpha;
     basalt::log::info(
@@ -125,8 +146,10 @@ bool activate_runtime_lora(void* d_active_slots, const ResidentLoraAdapter& a, s
 void free_runtime_lora(ResidentLoraAdapter& a) {
     if (a.d_blob != nullptr) cudaFree(a.d_blob);
     if (a.d_slots != nullptr) cudaFree(a.d_slots);
+    if (a.d_slots_off != nullptr) cudaFree(a.d_slots_off);
     a.d_blob = nullptr;
     a.d_slots = nullptr;
+    a.d_slots_off = nullptr;
     a.bytes = 0;
 }
 
@@ -142,6 +165,50 @@ void place_resident_lora(ResidentLoraAdapter&& a) {
     free_runtime_lora(s);
     s = std::move(a);
 }
+
+// ================================ PER-REQUEST ON/OFF ================================
+//
+// The resident adapter's delta is applied or not per request by flipping which slot table sits in the
+// engine's fixed active buffer. Its address is baked into the captured graphs, so a flip is a
+// device-to-device copy of ~20 KB - never a re-capture. The caller toggles at a batch boundary
+// (admission): an in-flight request reads the active table every decode step.
+
+namespace {
+void* g_lora_d_active = nullptr;  // the engine's fixed active slot buffer
+bool g_lora_on = true;            // the resident adapter's delta applies until the first "off"
+}  // namespace
+
+bool init_runtime_lora_toggle(void* d_active_slots, std::string& err) {
+    if (d_active_slots == nullptr) {
+        err = "the engine has no active slot buffer to toggle";
+        return false;
+    }
+    g_lora_d_active = d_active_slots;
+    g_lora_on = true;
+    return true;
+}
+
+bool set_runtime_lora_active(bool on, std::string& err) {
+    if (g_lora_d_active == nullptr) {
+        err = "the runtime LoRA toggle was not initialized";
+        return false;
+    }
+    const ResidentLoraAdapter& a = resident_lora_slot();
+    const void* src = on ? static_cast<const void*>(a.d_slots) : static_cast<const void*>(a.d_slots_off);
+    if (src == nullptr) {
+        err = on ? "the adapter is not resident on the card" : "the adapter has no off slot table";
+        return false;
+    }
+    const uint64_t n = a.image.slots.size() * sizeof(lrplan::RuntimeLoraSlot);
+    if (cudaMemcpy(g_lora_d_active, src, (size_t)n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
+        err = on ? "switching the adapter on failed" : "switching the adapter off failed";
+        return false;
+    }
+    g_lora_on = on;
+    return true;
+}
+
+bool runtime_lora_active() { return g_lora_on; }
 
 // ================================ THE DECODE HOOKS' VIEW ================================
 //

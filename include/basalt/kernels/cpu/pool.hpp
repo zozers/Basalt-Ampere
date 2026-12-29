@@ -20,6 +20,7 @@
 #pragma once
 
 #include "basalt/kernels/cpu/expert.hpp"
+#include "basalt/kernels/cpu/expert_lora.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/platform/cpu.hpp"
 
@@ -48,6 +49,10 @@ struct ExpertJobMulti {
     const void* nact[MAXT] = {};
     /// optional per-job format override for v8 per-expert layers (falls back to batch format when null).
     const NativeFmt* fmt = nullptr;
+    /// The runtime LoRA delta for this expert, or null: the task that completes the expert's last down
+    /// part applies it (lora_delta_done in pool.cpp).  The descriptor must stay valid until the batch
+    /// completes; the driver owns it (one per job, filled at job construction).
+    const ExpertLoraDelta* lora = nullptr;
 };
 
 /// How worker threads are allocated across physical/logical CPU cores.  `All` uses every core and is the default; the
@@ -234,6 +239,8 @@ private:
     /// while the gate/up parts finish, stopping early once they have.
     void prefetch_until_ready(int e, const uint8_t* p, size_t bytes) const;
     void native_down_range(int e, int r0, int r1);
+    /// The runtime LoRA delta of expert `e` of the batch, applied by its last down part (d_left at 0).
+    void lora_delta_done(int e);
     /// Claim the next job of batch `epoch`, or -1 (that batch is exhausted, or it is not the current one).
     int claim(uint32_t epoch);
     /// claim() on `head`, and only an index below `limit`.
@@ -321,6 +328,12 @@ private:
     struct alignas(64) FusedExpert {
         std::atomic<int> gu_left{0};
         std::atomic<int> ready{0};
+        /// The down tasks of this expert's batch still to finish: the one that takes it to 0 applies the
+        /// job's LoRA delta (lora_delta_done), by which point every other down part's output rows are
+        /// written (the acq_rel decrement) and the expert's fp32 product is in the split buffer (for
+        /// EXL3/STQ the quantize step folds it in before any down part runs).  Initialized in
+        /// split_multi_batch, and overridden in start_split_multi_native's group branch.
+        std::atomic<int> d_left{0};
     };
     std::unique_ptr<FusedExpert[]> fused_;
     // A batch whose experts are all STQ on both projections, with the same shapes in whole 128-row blocks

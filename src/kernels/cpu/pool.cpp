@@ -403,6 +403,8 @@ void ExpertPool::run_group_task(int g, int i, uint32_t epoch) {
     if (fused_[(size_t) e].ready.load(std::memory_order_acquire) == 0)
         help_until_ready(e, epoch, mjobs_[e].blob + jf.down_off + (size_t) r0 * jf.d_row, (size_t) (r1 - r0) * jf.d_row);
     native_down_range(e, r0, r1);
+    if (mjobs_[e].lora != nullptr && fused_[e].d_left.fetch_sub(1, std::memory_order_acq_rel) == 1)
+        lora_delta_done(e);
 }
 
 void ExpertPool::help_until_ready(int e, uint32_t epoch, const uint8_t* down, size_t down_bytes) {
@@ -431,6 +433,20 @@ void ExpertPool::help_until_ready(int e, uint32_t epoch, const uint8_t* down, si
             stalled();
         }
     }
+}
+
+// The runtime LoRA delta of expert `e` of the batch, applied by the task that completed its last down
+// part (the d_left counter reaching 0): every other down part's output rows are written by then (the
+// acq_rel decrement), and the expert's fp32 SwiGLU product is in the split buffer - for EXL3/STQ the
+// quantize step folds it in before any down part runs, and the other formats write it per row.  The
+// product is visible through the same `ready` acquire every down part already takes before
+// native_down_range.  See PLAN-cpu-expert-lora.md.  Jobs without a descriptor never reach here.
+void ExpertPool::lora_delta_done(int e) {
+    const ExpertJobMulti& j = mjobs_[(size_t) e];
+    const ExpertLoraDelta& dl = *j.lora;
+    SplitBufMulti& sb = split_multi_[(size_t) e];
+    const int nt = std::min(j.nt, MAXT);
+    for (int t = 0; t < nt; ++t) expert_lora_delta_apply(dl, sb.ff[(size_t) t], j.out[(size_t) t]);
 }
 
 void ExpertPool::drain(int id, uint32_t epoch) {
@@ -475,6 +491,9 @@ void ExpertPool::drain(int id, uint32_t epoch) {
                     if (fused_[(size_t) e].ready.load(std::memory_order_acquire) == 0) wait_ready(e);
                 }
                 native_down_range(e, r0, r1);
+                if (mjobs_[(size_t) e].lora != nullptr &&
+                    fused_[(size_t) e].d_left.fetch_sub(1, std::memory_order_acq_rel) == 1)
+                    lora_delta_done(e);
             }
         }
         done_.fetch_add(1, std::memory_order_release);
@@ -699,6 +718,10 @@ int ExpertPool::split_multi_batch(const NativeFmt& f, ExpertJobMulti* jobs, int 
             for (int b = 0; b < (int) f.n_embd / kExl3Had; ++b) fb.out_left[b].store(kExl3Had, std::memory_order_relaxed);
         }
     }
+    // The LoRA delta rides each expert's last down part: the count of down tasks it waits for.  After
+    // every parts adjustment above (sectors, sparse_down, EXL3, fused_stq_, the 0xffff cap) - the count
+    // is the batch's task count, not rows, so empty row ranges still count, as gu_left's do.
+    for (int e = 0; e < nb; ++e) fused_[(size_t) e].d_left.store(fused_d_parts_, std::memory_order_relaxed);
     return nb * (fused_gu_parts_ + fused_d_parts_);
 }
 
@@ -732,7 +755,10 @@ bool ExpertPool::start_split_multi_native(const NativeFmt& f, ExpertJobMulti* jo
             group_tail_ = 0;
             group_d_parts_ = (std::min)(group_d_parts_, (int) f.n_embd / (G * fused_d_gran_));
         }
-        for (int e = 0; e < n; ++e) fused_[(size_t) e].gu_left.store(G * group_gu_parts_, std::memory_order_relaxed);
+        for (int e = 0; e < n; ++e) {
+            fused_[(size_t) e].gu_left.store(G * group_gu_parts_, std::memory_order_relaxed);
+            fused_[(size_t) e].d_left.store(G * group_d_parts_, std::memory_order_relaxed);
+        }
         const int per = n * (group_gu_parts_ + group_d_parts_);
         tasks = G * per;
         mode_.store(9, std::memory_order_release);

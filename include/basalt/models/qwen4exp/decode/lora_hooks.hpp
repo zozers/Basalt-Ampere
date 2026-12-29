@@ -13,6 +13,7 @@
 #pragma once
 
 #include "basalt/kernels/lora_delta.hpp"
+#include "basalt/kernels/cpu/expert_lora.hpp"
 
 #include <cstdint>
 
@@ -31,5 +32,16 @@ int64_t resident_lora_dense_slot(const char* module_suffix, int64_t layer);
 
 /// The same for `layer`'s routed-expert site.
 int64_t resident_lora_expert_slot(int64_t layer);
+
+/// Fills `out` with the routed-experts down delta descriptor for `layer`'s experts on the CPU pool -
+/// the host-side counterpart of the expert epilogue's device slot table.  False when no adapter is
+/// resident, its delta is toggled off (the CPU path has no device-side flag to read; the mirror is set
+/// beside the table copy), or the resident adapter carries no expert delta for this layer.  `n_expert`
+/// is the layer's routed-expert count (the descriptor's B column stride).  The returned prototype's `a`
+/// is the FUSED A base and `e` is unset: the caller slides `a` to the expert's A block
+/// (a + e * rank * in) and sets `e` per job.  Reads the resident adapter's HOST image - the CPU path
+/// never touches the device, and the image outlives every batch (the adapter cannot be replaced while
+/// a request runs).
+bool resident_lora_expert_delta(int64_t layer, int64_t n_expert, basalt::kernels::cpu::ExpertLoraDelta& out);
 
 }  // namespace basalt::models::qwen4exp

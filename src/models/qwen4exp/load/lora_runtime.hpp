@@ -27,6 +27,12 @@ struct ResidentLoraAdapter {
     int64_t rank = 0;
     double alpha = 0;
     uint64_t file_hash = 0;   ///< the uploaded file's bytes, for conversation identity (set by the start path)
+    /// The host-side mirror of the toggle: whether this adapter's delta is currently applied (set by
+    /// set_runtime_lora_active beside the device table copy; false until the first "on" - the start path
+    /// activates OFF).  The CPU expert path's descriptors are filled on the host, where there is no
+    /// device-side validity flag to read; this is its on/off gate, written and read under the same
+    /// batch-boundary protocol as the table flip.
+    bool active = false;
 };
 
 /// Upload a planned image: allocate the blob and the slot table, materialize the slot pointers (d_blob +

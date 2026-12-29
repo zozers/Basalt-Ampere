@@ -375,6 +375,21 @@ if(BUILD_TESTING)
   basalt_cpu_test(NAME nvfp4_cpu_rows_test COMMAND nvfp4_cpu_rows_test)
   set_tests_properties(nvfp4_cpu_rows_test PROPERTIES SKIP_RETURN_CODE 77 LABELS "cpu;avx2")
 
+  # the CPU expert path's LoRA delta kernel against an fp64 reference, and its layout rivals (the
+  # contiguous B read, the wrong expert id, the wrong scale); portable C++, no ISA gate.
+  add_executable(expert_lora_cpu_test tests/kernels/cpu/expert_lora_cpu_test.cpp)
+  target_link_libraries(expert_lora_cpu_test PRIVATE kernels_cpu)
+  basalt_cpu_test(NAME expert_lora_cpu_test COMMAND expert_lora_cpu_test)
+  set_tests_properties(expert_lora_cpu_test PROPERTIES SKIP_RETURN_CODE 77 LABELS "cpu;avx2")
+
+  # the pool's CPU expert path applies the runtime LoRA delta exactly once per expert-token (its last
+  # down part), against an fp64 reference through the pool's own SwiGLU product - single experts, multi-
+  # token jobs, the start/finish protocol, and a batch wider than the pool's chunk boundary.
+  add_executable(expert_lora_pool_test tests/kernels/cpu/expert_lora_pool_test.cpp)
+  target_link_libraries(expert_lora_pool_test PRIVATE kernels_cpu platform)
+  basalt_cpu_test(NAME expert_lora_pool_test COMMAND expert_lora_pool_test)
+  set_tests_properties(expert_lora_pool_test PROPERTIES SKIP_RETURN_CODE 77 LABELS "cpu;avx2")
+
   add_executable(mxfp4_cpu_rows_test tests/kernels/cpu/mxfp4_cpu_rows_test.cpp)
   target_link_libraries(mxfp4_cpu_rows_test PRIVATE kernels_cpu)
   basalt_cpu_test(NAME mxfp4_cpu_rows_test COMMAND mxfp4_cpu_rows_test)

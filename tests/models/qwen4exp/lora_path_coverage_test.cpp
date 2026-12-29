@@ -18,6 +18,7 @@
 // Drift: every source file under decode/ and prefill/ that references a hooked weight name must have an
 // entry.  Rule literals: every resident_lora_dense_slot("X") in those trees must name a real kRules entry.
 // Path completeness: the session and the verify path each wire all three dense families and the experts.
+// The CPU expert pool lives OUTSIDE the scanned tree (src/kernels/cpu); two focused assertions guard it.
 #include "models/qwen4exp/load/lora_internal.hpp"
 
 #include <cstdio>
@@ -154,6 +155,25 @@ int main() {
         }
         check(!any, "deferred: no prefill file carries lora_delta_experts_epilogue - wiring prefill's experts "
                     "must update this gate");
+    }
+
+    // ---- the CPU expert path lives OUTSIDE the scanned tree (src/kernels/cpu), which is exactly how
+    // the runtime LoRA's expert hole went unnoticed: the drift scan only walks decode/ and prefill/, and
+    // the pool's CPU expert compute names no hooked weight.  These two focused assertions are the guard:
+    // the pool must apply the delta (expert_lora_delta_apply, called from lora_delta_done), and the
+    // engine side must supply it (resident_lora_expert_delta reads the resident adapter's host image).
+    // Rewiring or renaming either must update this gate on purpose.
+    {
+        const fs::path pool_cpp = fs::path(BASALT_SOURCE_DIR) / "src" / "kernels" / "cpu" / "pool.cpp";
+        const bool pool_ok = fs::is_regular_file(pool_cpp) &&
+                             read_file(pool_cpp).find("expert_lora_delta_apply") != std::string::npos;
+        check(pool_ok, "wired: the CPU expert pool (src/kernels/cpu/pool.cpp) applies the runtime LoRA delta "
+                       "via expert_lora_delta_apply");
+        const fs::path hooks_cpp = root / "load" / "lora_hooks.cpp";
+        const bool hooks_ok = fs::is_regular_file(hooks_cpp) &&
+                              read_file(hooks_cpp).find("resident_lora_expert_delta") != std::string::npos;
+        check(hooks_ok, "wired: lora_hooks.cpp provides resident_lora_expert_delta (the host-image delta the "
+                        "CPU pool consumes)");
     }
 
     // ---- drift: every source file under decode/ and prefill/ that references a hooked weight name must

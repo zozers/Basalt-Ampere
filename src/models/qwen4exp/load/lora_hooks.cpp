@@ -50,4 +50,27 @@ int64_t resident_lora_expert_slot(int64_t layer) {
     return (s.flags & lrplan::kSlotValid) != 0u ? sl : -1;
 }
 
+bool resident_lora_expert_delta(int64_t layer, int64_t n_expert, basalt::kernels::cpu::ExpertLoraDelta& out) {
+    if (!resident_lora_placed() || !resident_lora_slot().active || n_expert <= 0) return false;
+    const lrplan::RuntimeLoraImage& img = resident_lora_slot().image;
+    if (layer < 0 || layer >= img.n_layers) return false;
+    const int64_t sl = lrplan::expert_slot_index(layer, img.n_layers);
+    if ((img.slots[(size_t) sl].flags & lrplan::kSlotValid) == 0u) return false;
+    // The slot records' pointers are device addresses after placement; the CPU side reads the TENSOR
+    // records, which keep the blob offsets, and the resident host blob itself.
+    const lrplan::ImageTensor* t = nullptr;
+    for (const auto& it : img.tensors)
+        if (it.expert && it.slot == sl) { t = &it; break; }
+    if (t == nullptr) return false;
+    out = basalt::kernels::cpu::ExpertLoraDelta{};
+    out.a = reinterpret_cast<const float*>(img.blob.data() + t->a_off);
+    out.b = reinterpret_cast<const float*>(img.blob.data() + t->b_off);
+    out.rank = (uint32_t) t->rank;
+    out.in = (uint32_t) t->in;
+    out.out = (uint32_t) t->out;
+    out.n_expert = (uint32_t) n_expert;
+    out.scale = t->scale;
+    return true;
+}
+
 }  // namespace basalt::models::qwen4exp

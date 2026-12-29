@@ -128,6 +128,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         d.nact_multi.resize((size_t) std::max<int64_t>(n_tok, MAXT) * act_stride);
     if (d.job_of.size() != (size_t) d.n_expert) d.job_of.assign((size_t) d.n_expert, (int16_t) -1);
     if (d.jobs_multi.size() < (size_t) (n_tok * k)) d.jobs_multi.resize((size_t) (n_tok * k));
+    if (d.lora_descs.size() < d.jobs_multi.size()) d.lora_descs.resize(d.jobs_multi.size());
     if ((int64_t) d.fetch_groups.size() <= d.layers) d.fetch_groups.resize((size_t) d.layers + 1, 0);
     d.fetch_groups[(size_t) d.layers] = 0;
     const auto c0 = std::chrono::steady_clock::now();
@@ -303,6 +304,13 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     const bool per_exp = native && lay.has_per_expert(d.layers);
     std::vector<NativeFmt> per_fmts;
     if (per_exp) per_fmts.reserve((size_t) n);
+    // Runtime LoRA: the CPU share's expert delta.  One prototype per layer; each new CPU job points at
+    // its own descriptor (the pool applies it at the expert's last down part - PLAN-cpu-expert-lora.md).
+    // Gated on the resident adapter's host image and its active mirror - the CPU counterpart of the hit
+    // epilogue's device slot table.
+    basalt::kernels::cpu::ExpertLoraDelta lora_proto{};
+    const bool lora_on =
+        basalt::models::qwen4exp::resident_lora_expert_delta(d.layers, d.n_expert, lora_proto);
     for (int64_t t = 0; t < n_tok; ++t)
         for (int64_t j = 0; j < k; ++j) {
             const int64_t i = t * k + j;
@@ -365,6 +373,17 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                     nj.fmt = &per_fmts.back();
                 } else {
                     nj.fmt = nullptr;
+                }
+                // A job slot is reused across windows and layers: assign the descriptor ALWAYS (or its
+                // null), never inherit the previous layer's.
+                if (lora_on) {
+                    basalt::kernels::cpu::ExpertLoraDelta& dl = d.lora_descs[(size_t) jo];
+                    dl = lora_proto;
+                    dl.e = (int32_t) e;
+                    dl.a = lora_proto.a + (size_t) e * lora_proto.rank * lora_proto.in;
+                    nj.lora = &dl;
+                } else {
+                    nj.lora = nullptr;
                 }
             }
             ExpertJobMulti& jb = d.jobs_multi[(size_t) jo];
@@ -497,6 +516,10 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
                     d.n_hits, d.n_hits, nullptr, (const float*) d.hit_scratch, nullptr,
                     (int64_t) basalt::models::qwen4exp::active_shape().ff, d.hit_out,
                     (int64_t) basalt::models::qwen4exp::active_shape().embd, d.n_expert, cs);
+            } else {
+                // A silent skip here once cost a whole decode run its expert deltas: say so (review 3.1).
+                basalt::log::warn("basalt", "lora: layer %lld's hit-list expert ids could not be staged; the hits' expert deltas are skipped",
+                                  (long long) d.layers);
             }
         }
         if (d.hit_done != nullptr) {

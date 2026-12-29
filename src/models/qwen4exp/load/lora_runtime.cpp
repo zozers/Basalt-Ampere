@@ -208,6 +208,7 @@ bool set_runtime_lora_active(bool on, std::string& err) {
         return false;
     }
     g_lora_on = on;
+    resident_lora_slot().active = on;   // the CPU expert path's gate: the host has no device flag to read
     {
         int64_t valid = 0;
         for (const auto& s : a.image.slots)

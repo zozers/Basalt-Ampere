@@ -28,6 +28,9 @@
 #include "basalt/kernels/moe_ffn.hpp"
 #include <exception>
 #include <string>
+#include "basalt/log.hpp"
+#include "basalt/models/qwen4exp/decode/lora_hooks.hpp"
+#include "basalt/kernels/lora_delta.hpp"
 
 namespace basalt::core {
 using namespace verify_detail;
@@ -118,6 +121,7 @@ bool Verifier::WindowRecorder::post(int64_t step) {
 #if BASALT_CUDA_CC < 90
         fork_lazy(v_.fin_blocks_, false);
 #endif
+        const bool dm_vram = v_.dm_->vram >= 0 && f.gu_act != basalt::kernels::cpu::kNativeActF32;
         if (tty != 0) {   // MXFP8: CUDA0's groups (P->counts[0]) on the tiles, from the layer input's float rows
             v_.landed_glue_ = false;
             PdlScope ps(pdl, true);   // the route's kernel finishes before the first tile launch; the tile kernels chain by PDL (moe_tile.cu)
@@ -134,7 +138,7 @@ bool Verifier::WindowRecorder::post(int64_t step) {
                 ga.landed_stop = v_.dm_->m_w + 60;
             }
             dec_moe_glue(L, ga, v_.hit_scratch_, parts_out, (int) cap, cs);
-        } else if (v_.dm_->vram >= 0 && f.gu_act != basalt::kernels::cpu::kNativeActF32) {   // the persistent kernel reads q8_1 rows
+        } else if (dm_vram) {   // the persistent kernel reads q8_1 rows
             v_.landed_glue_ = false;
             dec_moe_vram(L, P, v_.nat_xq_, v_.dm_->vscr, parts_out, v_.dm_->vsync, cs, v_.dm_->vram,
                          (int) cap);
@@ -149,6 +153,27 @@ bool Verifier::WindowRecorder::post(int64_t step) {
                                       gx, v_.hit_scratch_, parts_out, cs);
             }
         }
+        // Runtime LoRA: CUDA0's VRAM entries' down delta, added onto their parts rows before the combine.
+        // The grouped/glue/vram paths leave the FP32 gate/up planes intact (swiglu runs only to its q8_1
+        // image); the tile and EXL3-v8 paths do not, so a hooked layer that runs those is refused with a
+        // warning (the Q4_K pack reaches neither; documented tier gap, like the session's peer/CPU skip).
+        if (const int64_t sl = basalt::models::qwen4exp::resident_lora_expert_slot(l); sl >= 0) {
+            if (tty != 0 || v8_layer_descs != nullptr) {
+                basalt::log::warn("basalt",
+                                  "lora: layer %lld's routed experts run on the %s path, which leaves no fp32 "
+                                  "planes for the delta - skipped",
+                                  (long long) l, tty != 0 ? "tile" : "exl3-v8");
+            } else {
+                const float* x_base = dm_vram ? (const float*) v_.dm_->vscr : (const float*) v_.hit_scratch_;
+                const float* x2_base =
+                    dm_vram ? x_base + (size_t) kDmCap * (size_t) f.n_ff
+                            : (const float*) ((const uint8_t*) x_base +
+                                              (((size_t) cap * (size_t) f.n_ff * 4 + 255) & ~(size_t) 255));
+                basalt::kernels::lora_delta_experts_epilogue(
+                    basalt::models::qwen4exp::engine_lora_active_slots(), sl, nullptr, v_.ids_, P->dst, cap, cap,
+                    &P->counts[1], x_base, x2_base, f.n_ff, parts_out, N, g.n_expert, cs);
+            }
+        }
         stamp(cur_step, 20);
         stamp(cur_step, 21);
         stamp(cur_step, 22);
@@ -159,6 +184,17 @@ bool Verifier::WindowRecorder::post(int64_t step) {
             tiles(p_ptr, p_start, p_counts, p_dst, p_tok, parts_out);
         } else {
             grouped(p_ptr, p_start, p_counts, 0, parts_out);
+        }
+        // Runtime LoRA: the window's entries' down delta onto their parts rows (tile layers: refused, see dm).
+        // The ar plan is the device's own (resident_plan / native_router_plan) and every entry is a VRAM entry,
+        // so counts[1] is exactly the list's entry count.
+        if (const int64_t sl = basalt::models::qwen4exp::resident_lora_expert_slot(l); sl >= 0 && tty == 0) {
+            const size_t fa = (((size_t) cap * (size_t) lay.fmt[(size_t) l].n_ff * 4 + 255) & ~(size_t) 255);
+            basalt::kernels::lora_delta_experts_epilogue(
+                basalt::models::qwen4exp::engine_lora_active_slots(), sl, nullptr, v_.ids_, p_dst, cap, cap,
+                p_counts + 1, (const float*) v_.hit_scratch_,
+                (const float*) ((const uint8_t*) v_.hit_scratch_ + fa), lay.fmt[(size_t) l].n_ff, parts_out, N,
+                g.n_expert, cs);
         }
         stamp(cur_step, 20);
     } else {
@@ -190,6 +226,21 @@ bool Verifier::WindowRecorder::post(int64_t step) {
         if (tty != 0) tiles(p_ptr2, p_start2, p_counts + 2, p_dst, p_tok, hit_out);
         else grouped(p_ptr2, p_start2, p_counts + 2, kPcieGroupRowsHost, hit_out);
         stamp(cur_step, 22);
+        // Runtime LoRA: the window's entries' down delta onto their hit_out rows, before the CPU rows and the
+        // moe_hit_add (tile layers: refused, see dm).  ONE launch covers the main and the PCIe shares: both leave
+        // the FP32 gate/up planes intact (swiglu runs only to its q8_1 image) and the PCIe call's entries are
+        // numbered after the main's in the same dst/tok/start space, so by here the planes hold the whole list -
+        // gate at +0, up at +fa - and the plan's counts[1] is exactly the list's entry count: counts[1] = all
+        // entries, VRAM + PCIe (counts[2] the PCIe group count; counts[3] is written by nobody, and the PCIe
+        // share's own count lives in start2[counts[2]], a dependent read the epilogue cannot make).
+        if (const int64_t sl = basalt::models::qwen4exp::resident_lora_expert_slot(l); sl >= 0 && tty == 0) {
+            const size_t fa = (((size_t) cap * (size_t) lay.fmt[(size_t) l].n_ff * 4 + 255) & ~(size_t) 255);
+            basalt::kernels::lora_delta_experts_epilogue(
+                basalt::models::qwen4exp::engine_lora_active_slots(), sl, nullptr, v_.ids_, p_dst, cap, cap,
+                p_counts + 1, (const float*) v_.hit_scratch_,
+                (const float*) ((const uint8_t*) v_.hit_scratch_ + fa), lay.fmt[(size_t) l].n_ff, hit_out, N,
+                g.n_expert, cs);
+        }
         if (v_.device_plan_) {   // no CPU share when the device planned the group: its rows are zeros
             wait_flag_ge_or(v_.m_flag_, ring, v_.skip_, cs);
             copy_or_zero_from_mapped(parts_out, v_.m_ymiss_, (long long) n * K * N,

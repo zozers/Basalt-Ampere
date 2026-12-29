@@ -190,6 +190,7 @@ bool Verifier::WindowRecorder::pre(int64_t step) {
             ra.gate = v_.gate_L_ + (size_t) gi * MT * HV; ra.beta = v_.beta_L_ + (size_t) gi * MT * HV; ra.yq = v_.xq_;
             ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS;
             ra.gate_act = g.gdn_gate_silu ? GdnGate::Silu : GdnGate::Sigmoid;
+            ma.rec.y = v_.y_;   // the runtime LoRA delta's activation: the chain's recurrence FP32 output (norm_q8 writes it when y is set)
             ma.bo = v_.bo_;
             ma.out = mid_chain_out_exact(ma.type_o, ma.wo, (int) ZV, (int) N);
             ma.in_place = n == 1 && v_.gdn_in_place_;
@@ -282,6 +283,13 @@ bool Verifier::WindowRecorder::pre(int64_t step) {
             PdlScope po(false);
             dense_proj(4, ma.type_o, ma.wo, v_.xq_, v_.bo_, (int) ZV, (int) N, n, cs);
         }
+        // Runtime LoRA: the ssm_out delta (linear_attn.out_proj) - the chain's recurrence wrote its FP32
+        // rows to v_.y_ (ma.rec.y; the same activation its output projection quantized), added onto the
+        // chain's - or the fallback projection's - output. Gated host-side at capture.
+        if (const int64_t sl = basalt::models::qwen4exp::resident_lora_dense_slot("linear_attn.out_proj", l);
+            sl >= 0)
+            basalt::kernels::lora_delta_epilogue_rows(basalt::models::qwen4exp::engine_lora_active_slots(), sl,
+                                                      v_.y_, ZV, nullptr, 0, v_.bo_, N, n, nullptr, cs);
     }
     float* xm = v_.mixed_;
     try {

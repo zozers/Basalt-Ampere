@@ -375,7 +375,7 @@ void section_shared_nonfused() {
     k::LoraSlot* d_tab = d_table(slot);
 
     float* d_y = dalloc<float>((size_t) n_embd);
-    k::lora_delta_epilogue(d_tab, 0, d_scratch, nullptr, d_y, nullptr);   // x = the gate plane, x2 = null
+    k::lora_delta_epilogue(d_tab, 0, d_scratch, nullptr, nullptr, d_y, nullptr);   // x = the gate plane, x2 = null
     const std::vector<float> got = down(d_y, (size_t) n_embd);
     const std::vector<float> want = dense_delta_ref(ab, prod_ref);
     const std::vector<float> want_planes = dense_delta_ref(ab, got_gate);
@@ -400,7 +400,7 @@ void section_shared_nonfused() {
     off_slot.flags = 0;
     k::LoraSlot* d_tab_off = d_table(off_slot);
     const std::vector<float> before = down(d_y, (size_t) n_embd);
-    k::lora_delta_epilogue(d_tab_off, 0, d_scratch, nullptr, d_y, nullptr);
+    k::lora_delta_epilogue(d_tab_off, 0, d_scratch, nullptr, nullptr, d_y, nullptr);
     const std::vector<float> after = down(d_y, (size_t) n_embd);
     const bool noop = std::memcmp(before.data(), after.data(), before.size() * sizeof(float)) == 0;
     std::printf("  %-40s %-12s invalid slot changes nothing\n", "the toggle's off state",
@@ -492,7 +492,7 @@ void section_shared_fused() {
     k::LoraSlot* d_tab = d_table(slot);
 
     float* d_y = dalloc<float>((size_t) n_embd);
-    k::lora_delta_epilogue(d_tab, 0, d_scratch, (float*) d_scratch + (up_off / 4), d_y, nullptr);
+    k::lora_delta_epilogue(d_tab, 0, d_scratch, (float*) d_scratch + (up_off / 4), nullptr, d_y, nullptr);
     const std::vector<float> got = down(d_y, (size_t) n_embd);
     const std::vector<float> want = dense_delta_ref(ab, prod);
     const double r = rel_l1(got, want);
@@ -512,7 +512,7 @@ void section_shared_fused() {
     off_slot.flags = 0;
     k::LoraSlot* d_tab_off = d_table(off_slot);
     const std::vector<float> before = down(d_y, (size_t) n_embd);
-    k::lora_delta_epilogue(d_tab_off, 0, d_scratch, (float*) d_scratch + (up_off / 4), d_y, nullptr);
+    k::lora_delta_epilogue(d_tab_off, 0, d_scratch, (float*) d_scratch + (up_off / 4), nullptr, d_y, nullptr);
     const std::vector<float> after = down(d_y, (size_t) n_embd);
     const bool noop = std::memcmp(before.data(), after.data(), before.size() * sizeof(float)) == 0;
     std::printf("  %-40s %-12s invalid slot changes nothing\n", "the toggle's off state",
@@ -617,7 +617,7 @@ void section_experts() {
     // is read directly (no subtraction off the expert outputs).
     float* d_outA = dalloc<float>((size_t) K * H);
     k::lora_delta_experts_epilogue(d_tab, 0, d_e_ids, nullptr, d_dst, n_hits, n_hits, nullptr,
-                                   (const float*) d_scratch, FF, d_outA, H, E, nullptr);
+                                   (const float*) d_scratch, nullptr, FF, d_outA, H, E, nullptr);
     const std::vector<float> gotA = down(d_outA, (size_t) K * H);
     // Aggregate (rel-L1 per hit row), not per-element: the two summation orders differ by last bits, and a
     // per-element relative bound would fire on any element whose delta happens to cancel near zero.
@@ -642,7 +642,7 @@ void section_experts() {
                               nullptr, nullptr);
     float* d_outB = dalloc<float>((size_t) K * H);
     k::lora_delta_experts_epilogue(d_tab, 0, nullptr, d_ids, d_dst, cap, cap, d_count,
-                                   (const float*) d_scratch2, FF, d_outB, H, E, nullptr);
+                                   (const float*) d_scratch2, nullptr, FF, d_outB, H, E, nullptr);
     const std::vector<float> gotB = down(d_outB, (size_t) K * H);
     size_t diff = 0;
     for (int h = 0; h < n_hits; ++h) {
@@ -659,7 +659,7 @@ void section_experts() {
     // REQUIRED bit-identical (a mispairing that wrote another row fails here, not just in the numbers).
     const std::vector<float> before = down(d_out, (size_t) K * H);
     k::lora_delta_experts_epilogue(d_tab, 0, d_e_ids, nullptr, d_dst, n_hits, n_hits, nullptr,
-                                   (const float*) d_scratch, FF, d_out, H, E, nullptr);
+                                   (const float*) d_scratch, nullptr, FF, d_out, H, E, nullptr);
     const std::vector<float> after = down(d_out, (size_t) K * H);
     long badC = 0;
     for (int h = 0; h < n_hits; ++h) {
@@ -721,7 +721,7 @@ void section_experts() {
     k::LoraSlot* d_tab_off = d_table(off_slot);
     float* d_outC = dalloc<float>((size_t) K * H);
     k::lora_delta_experts_epilogue(d_tab_off, 0, d_e_ids, nullptr, d_dst, n_hits, n_hits, nullptr,
-                                   (const float*) d_scratch, FF, d_outC, H, E, nullptr);
+                                   (const float*) d_scratch, nullptr, FF, d_outC, H, E, nullptr);
     const std::vector<float> gotC = down(d_outC, (size_t) K * H);
     bool zero = true;
     for (size_t i = 0; i < gotC.size(); ++i) zero = zero && gotC[i] == 0.0f;
@@ -792,7 +792,7 @@ void section_attention() {
 
     // ---- run A: a zeroed buffer, so the read-back IS the delta.
     float* d_out = dalloc<float>((size_t) n_out);
-    k::lora_delta_epilogue(d_tab, 0, d_y, nullptr, d_out, nullptr);   // x = fp32 b.y, x2 = null, lands on out
+    k::lora_delta_epilogue(d_tab, 0, d_y, nullptr, nullptr, d_out, nullptr);   // x = fp32 b.y, x2 = null, lands on out
     const std::vector<float> got = down(d_out, (size_t) n_out);
     const double r = rel_l1(got, want);
     std::printf("  %-40s %-12s delta == s*B*(A*y) on the fp32 activation (rel %.2e)\n", "the epilogue's delta",
@@ -808,7 +808,7 @@ void section_attention() {
     // gate and recompute a product (silu(y)*y instead of y).  Compared directly against the x2=null run's
     // own output - no second reference needed, so it cannot pass against either interpretation.
     float* d_out2 = dalloc<float>((size_t) n_out);
-    k::lora_delta_epilogue(d_tab, 0, d_y, d_y, d_out2, nullptr);   // x2 = the same buffer: observably wrong here
+    k::lora_delta_epilogue(d_tab, 0, d_y, d_y, nullptr, d_out2, nullptr);   // x2 = the same buffer: observably wrong here
     const std::vector<float> got2 = down(d_out2, (size_t) n_out);
     const double t1 = rel_l1(want, want_q);
     const double t2 = rel_l1(got2, got);
@@ -822,7 +822,7 @@ void section_attention() {
     std::vector<float> base((size_t) n_out);
     for (auto& v : base) v = 0.3f * gauss(rng);
     up(d_out, base);
-    k::lora_delta_epilogue(d_tab, 0, d_y, nullptr, d_out, nullptr);
+    k::lora_delta_epilogue(d_tab, 0, d_y, nullptr, nullptr, d_out, nullptr);
     const std::vector<float> before = down(d_out, (size_t) n_out);
     long badC = 0;
     for (long long o = 0; o < n_out; ++o) {
@@ -843,7 +843,7 @@ void section_attention() {
     off_slot.flags = 0;
     k::LoraSlot* d_tab_off = d_table(off_slot);
     float* d_off = dalloc<float>((size_t) n_out);
-    k::lora_delta_epilogue(d_tab_off, 0, d_y, nullptr, d_off, nullptr);
+    k::lora_delta_epilogue(d_tab_off, 0, d_y, nullptr, nullptr, d_off, nullptr);
     const std::vector<float> zero_ref((size_t) n_out, 0.0f);
     const std::vector<float> got_off = down(d_off, (size_t) n_out);
     const bool noop = std::memcmp(got_off.data(), zero_ref.data(), zero_ref.size() * sizeof(float)) == 0;

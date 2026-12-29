@@ -206,10 +206,7 @@ void shared_expert_multi_rows(int n_tok, const NativeSharedWeights& nw, float* g
 
 uint64_t shared_expert_scratch_bytes(int64_t n_ff) {
     // gate (n_ff f32) | up (n_ff f32) | q8_0 (n_ff/32*34) | q8k (n_ff/256*292) | g (1 f32), 16-byte aligned
-    const uint64_t a = shared_expert_up_offset(n_ff);
-    const uint64_t q0 = ((uint64_t) (n_ff / 32) * 34 + 15) & ~15ull;
-    const uint64_t qk = ((uint64_t) (n_ff / 256) * 292 + 15) & ~15ull;
-    return a * 2 + q0 + qk + 32;
+    return shared_expert_g_offset(n_ff) + 32;
 }
 
 void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const SForm& gate_form,
@@ -248,7 +245,7 @@ void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const SForm& gat
     float* up = (float*) (p + a);
     uint8_t* h_q8_0 = (uint8_t*) (p + a * 2);
     uint8_t* h_q8k = (uint8_t*) (p + a * 2 + q0);
-    float* g = (float*) (p + a * 2 + q0 + qk);
+    float* g = (float*) (p + shared_expert_g_offset(n_ff));
 
     // WHICH ACTIVATION THIS PROJECTION WANTS, READ FROM ITS OWN FORM.  See `SForm::act_kind`: the three
     // families cannot be told apart by the other fields, so the kind is carried rather than derived.

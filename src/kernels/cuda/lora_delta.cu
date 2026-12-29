@@ -34,12 +34,20 @@ inline void finish(void* stream, const char* what) {
 __device__ __forceinline__ float silu_f32(float v) { return __fdividef(v, 1.0f + __expf(-v)); }
 
 /// `t[k] = sum_i A[k * in + i] * h(i)`, block-reduced into the shared tile, then
-/// `y[o] += scale * sum_k B[o, k] * t[k]`, one thread per output row (strided). `h` is `x[i]`, or the
+/// `y[o] += scale * gs * sum_k B[o, k] * t[k]`, one thread per output row (strided). `h` is `x[i]`, or the
 /// SwiGLU product when `x2` is present. Shared memory is the fixed tile - kLoraDeltaMaxRank floats plus
 /// the reduction slots - which is why the loader refuses a larger rank than the tile holds.
+///
+/// The grid is the window's row count: block `row` handles that token's activation `x + row * xs` (and
+/// `x2 + row * x2s`) and adds into its output row `y + row * ys`. `gscale` (optional, `[T]`) is the shared
+/// expert's per-token scalar gate input BEFORE its sigmoid; the delta is scaled by the same fast sigmoid
+/// the gate kernel applies to the base (sigmoid_scale_rows_kernel), so the adapter's contribution is gated
+/// exactly like the expert's own output. The T=1 single-token form is the row-0 case with zero strides.
 __global__ void lora_delta_dense_kernel(const LoraSlot* __restrict__ slots, int64_t slot_idx,
-                                        const float* __restrict__ x, const float* __restrict__ x2,
-                                        float* __restrict__ y) {
+                                        const float* __restrict__ x, int64_t xs,
+                                        const float* __restrict__ x2, int64_t x2s,
+                                        float* __restrict__ y, int64_t ys,
+                                        const float* __restrict__ gscale) {
     __shared__ float t[kLoraDeltaMaxRank];
     __shared__ float red[THREADS / 32];
     const LoraSlot s = slots[slot_idx];
@@ -51,11 +59,15 @@ __global__ void lora_delta_dense_kernel(const LoraSlot* __restrict__ slots, int6
     const float scale = s.scale;
     const float* A = reinterpret_cast<const float*>(static_cast<uintptr_t>(s.a_ptr));
     const float* B = reinterpret_cast<const float*>(static_cast<uintptr_t>(s.b_ptr));
+    const int64_t row = blockIdx.x;
+    const float* xt = x + row * xs;
+    const float* x2t = x2 != nullptr ? x2 + row * x2s : nullptr;
+    float* yt = y + row * ys;
     for (int k = 0; k < rank; ++k) {
         float acc = 0.0f;
         for (int i = threadIdx.x; i < in; i += blockDim.x) {
-            const float xv = x[i];
-            const float hv = x2 != nullptr ? silu_f32(xv) * x2[i] : xv;
+            const float xv = xt[i];
+            const float hv = x2t != nullptr ? silu_f32(xv) * x2t[i] : xv;
             acc += A[(size_t) k * (size_t) in + (size_t) i] * hv;
         }
         for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xFFFFFFFFu, acc, off);
@@ -68,10 +80,12 @@ __global__ void lora_delta_dense_kernel(const LoraSlot* __restrict__ slots, int6
         }
         __syncthreads();
     }
+    // the gate factor, if this site has one - the SAME expression the gate kernel multiplies the base by
+    const float gs = gscale != nullptr ? __fdividef(1.0f, 1.0f + __expf(-gscale[row])) : 1.0f;
     for (int o = threadIdx.x; o < out; o += blockDim.x) {
         float acc = 0.0f;
         for (int k = 0; k < rank; ++k) acc += B[(size_t) o * (size_t) rank + (size_t) k] * t[k];
-        y[o] += scale * acc;
+        yt[o] += scale * gs * acc;
     }
 }
 
@@ -87,7 +101,8 @@ __global__ void lora_delta_experts_kernel(const LoraSlot* __restrict__ slots, in
                                           const int32_t* __restrict__ e_ids, const int32_t* __restrict__ ids,
                                           const int32_t* __restrict__ dst, int64_t n_hits_host,
                                           const int32_t* __restrict__ n_hits_dev, const float* __restrict__ x_base,
-                                          int64_t ff, float* __restrict__ out_base, int64_t H, int64_t n_expert) {
+                                          const float* __restrict__ x2_base, int64_t ff, float* __restrict__ out_base,
+                                          int64_t H, int64_t n_expert) {
     __shared__ float t[kLoraDeltaMaxRank];
     __shared__ float red[THREADS / 32];
     const int h = (int) blockIdx.x;
@@ -110,11 +125,15 @@ __global__ void lora_delta_experts_kernel(const LoraSlot* __restrict__ slots, in
     const float* A = reinterpret_cast<const float*>(static_cast<uintptr_t>(s.a_ptr)) +
                     (size_t) e * (size_t) rank * (size_t) in;   // the expert's contiguous rows
     const float* B = reinterpret_cast<const float*>(static_cast<uintptr_t>(s.b_ptr));
-    const float* x = x_base + (size_t) h * (size_t) ff;   // the hit's SwiGLU product (gate-major, post-swiglu)
+    const float* x = x_base + (size_t) h * (size_t) ff;   // the hit's product (gate-major, post-swiglu), or its GATE row
+    const float* xu = x2_base != nullptr ? x2_base + (size_t) h * (size_t) ff : nullptr;   // its UP row, when the planes persisted
     for (int k = 0; k < rank; ++k) {
         float acc = 0.0f;
-        for (int i = threadIdx.x; i < in; i += blockDim.x)
-            acc += A[(size_t) k * (size_t) in + (size_t) i] * x[i];
+        for (int i = threadIdx.x; i < in; i += blockDim.x) {
+            const float xv = x[i];
+            const float hv = xu != nullptr ? silu_f32(xv) * xu[i] : xv;
+            acc += A[(size_t) k * (size_t) in + (size_t) i] * hv;
+        }
         for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xFFFFFFFFu, acc, off);
         if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = acc;
         __syncthreads();
@@ -138,21 +157,30 @@ __global__ void lora_delta_experts_kernel(const LoraSlot* __restrict__ slots, in
 
 }  // namespace
 
-void lora_delta_epilogue(const LoraSlot* d_slots, int64_t slot, const float* x, const float* x2, float* y,
-                         void* stream) {
+void lora_delta_epilogue(const LoraSlot* d_slots, int64_t slot, const float* x, const float* x2,
+                         const float* gscale, float* y, void* stream) {
     // The launch needs nothing from the slot: rank/in/out/A/B all come from the table at replay time,
-    // which is what lets an adapter switch without a re-capture.
-    lora_delta_dense_kernel<<<1, THREADS, 0, (cudaStream_t) stream>>>(d_slots, slot, x, x2, y);
+    // which is what lets an adapter switch without a re-capture. One row: zero strides are never used.
+    lora_delta_dense_kernel<<<1, THREADS, 0, (cudaStream_t) stream>>>(d_slots, slot, x, 0, x2, 0, y, 0, gscale);
     finish(stream, "lora_delta_epilogue");
+}
+
+void lora_delta_epilogue_rows(const LoraSlot* d_slots, int64_t slot, const float* x, int64_t xs,
+                              const float* x2, int64_t x2s, float* y, int64_t ys, int64_t T,
+                              const float* gscale, void* stream) {
+    if (T <= 0) return;
+    lora_delta_dense_kernel<<<(unsigned) T, THREADS, 0, (cudaStream_t) stream>>>(
+        d_slots, slot, x, xs, x2, x2s, y, ys, gscale);
+    finish(stream, "lora_delta_epilogue_rows");
 }
 
 void lora_delta_experts_epilogue(const LoraSlot* d_slots, int64_t slot, const int32_t* e_ids,
                                  const int32_t* ids, const int32_t* dst, int64_t grid, int64_t n_hits_host,
-                                 const int32_t* n_hits_dev, const float* x_base, int64_t ff, float* out_base,
-                                 int64_t H, int64_t n_expert, void* stream) {
+                                 const int32_t* n_hits_dev, const float* x_base, const float* x2_base,
+                                 int64_t ff, float* out_base, int64_t H, int64_t n_expert, void* stream) {
     if (grid <= 0) return;
     lora_delta_experts_kernel<<<(unsigned) grid, THREADS, 0, (cudaStream_t) stream>>>(
-        d_slots, slot, e_ids, ids, dst, n_hits_host, n_hits_dev, x_base, ff, out_base, H, n_expert);
+        d_slots, slot, e_ids, ids, dst, n_hits_host, n_hits_dev, x_base, x2_base, ff, out_base, H, n_expert);
     finish(stream, "lora_delta_experts_epilogue");
 }
 

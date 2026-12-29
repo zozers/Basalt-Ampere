@@ -352,7 +352,7 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
             if (const int64_t sl = basalt::models::qwen4exp::resident_lora_expert_slot(l); sl >= 0)
                 basalt::kernels::lora_delta_experts_epilogue(
                     basalt::models::qwen4exp::engine_lora_active_slots(), sl, nullptr, s.moe.ids, hits->d_dst,
-                    (int64_t) s.k, (int64_t) s.k, hits->d_count, (const float*) hits->scratch,
+                    (int64_t) s.k, (int64_t) s.k, hits->d_count, (const float*) hits->scratch, nullptr,
                     (int64_t) basalt::models::qwen4exp::active_shape().ff, hits->hit_out,
                     (int64_t) basalt::models::qwen4exp::active_shape().embd, hits->n_expert, (void*) cs);
         }

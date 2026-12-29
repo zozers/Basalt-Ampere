@@ -20,6 +20,8 @@
 #include "basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_mid.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+#include "basalt/models/qwen4exp/decode/lora_hooks.hpp"
+#include "basalt/kernels/lora_delta.hpp"
 
 namespace basalt::core {
 using namespace verify_detail;
@@ -365,6 +367,12 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     PdlScope ps(pdl);   // after the gate kernel
     if (!attn_q8) native_quantize_q8_1(v_.attn32_, v_.xq_, (int) (NH * HD), n, cs);
     dense_proj(16, wo->native_type, wo->native_data, v_.xq_, v_.bo_, (int) (NH * HD), (int) N, n, cs);
+    // Runtime LoRA: the attn_output delta (self_attn.o_proj) - the gated attention output's FP32 rows
+    // (v_.attn32_, always written before this projection: by the gated merge or by native_qsa_gate_apply),
+    // added onto the base's output. Gated host-side at capture.
+    if (const int64_t sl = basalt::models::qwen4exp::resident_lora_dense_slot("self_attn.o_proj", l); sl >= 0)
+        basalt::kernels::lora_delta_epilogue_rows(basalt::models::qwen4exp::engine_lora_active_slots(), sl,
+                                                  v_.attn32_, (int64_t) NH * HD, nullptr, 0, v_.bo_, N, n, nullptr, cs);
     return true;
 }
 

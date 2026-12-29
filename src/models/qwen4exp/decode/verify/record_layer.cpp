@@ -33,6 +33,8 @@
 #include <algorithm>
 #include <exception>
 #include <string>
+#include "basalt/models/qwen4exp/decode/lora_hooks.hpp"
+#include "basalt/kernels/lora_delta.hpp"
 
 namespace basalt::core {
 using namespace verify_detail;
@@ -508,6 +510,18 @@ bool Verifier::WindowRecorder::pre(int64_t step) {
             err = std::string("verify shared expert: ") + e.what();
             return false;
         }
+        // Runtime LoRA: the shared expert's down delta (mlp.shared_expert.down_proj). The verify path never
+        // materialises the FP32 product - swiglu_down writes only its q8_1 image and leaves the FP32 planes
+        // intact - so the epilogue consumes the gate/up planes and recomputes the product. sh_read defers the
+        // scalar gate to the dm combine (dec_moe_combine's sh_g_ argument), so its delta goes in raw and the
+        // combine gates it; sh_pair/plain gate inside shared_expert_multi, so their delta carries the gate
+        // input and the kernel scales it by the same fast sigmoid. Launched on sh_stream BEFORE the join is
+        // recorded, so whoever waits on ev_join_ sees it.
+        if (const int64_t sl = basalt::models::qwen4exp::resident_lora_dense_slot("mlp.shared_expert.down_proj", l);
+            sl >= 0)
+            basalt::kernels::lora_delta_epilogue_rows(basalt::models::qwen4exp::engine_lora_active_slots(), sl,
+                                                      v_.sh_gate_, g.ffn_width(), v_.sh_up_, g.ffn_width(),
+                                                      v_.shared_, N, n, sh_read ? nullptr : v_.sh_g_, sh_stream);
         if (sh_fork) cudaEventRecord(v_.ev_join_, sh_stream);
         }
     }

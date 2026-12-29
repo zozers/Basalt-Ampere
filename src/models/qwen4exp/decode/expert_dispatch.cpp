@@ -494,7 +494,7 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
                                 cudaMemcpyHostToDevice, cs) == cudaSuccess) {
                 basalt::kernels::lora_delta_experts_epilogue(
                     basalt::models::qwen4exp::engine_lora_active_slots(), sl, d.d_lora_e, nullptr, d.d_dst,
-                    d.n_hits, d.n_hits, nullptr, (const float*) d.hit_scratch,
+                    d.n_hits, d.n_hits, nullptr, (const float*) d.hit_scratch, nullptr,
                     (int64_t) basalt::models::qwen4exp::active_shape().ff, d.hit_out,
                     (int64_t) basalt::models::qwen4exp::active_shape().embd, d.n_expert, cs);
             }

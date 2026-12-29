@@ -7,6 +7,8 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "basalt/models/qwen4exp/decode/lora_hooks.hpp"
+#include "basalt/kernels/lora_delta.hpp"
 
 namespace basalt::core {
 using namespace verify_detail;
@@ -25,6 +27,14 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     if (!wqkv || !wg || !wout || !wa || !wb || !wc || !wnm || !wdt || !wsa) return false;
     auto out_proj = [&] {
         dense_proj(4, wout->native_type, wout->native_data, v_.xq_, v_.bo_, (int) ZV, (int) N, n, cs);
+        // Runtime LoRA: the ssm_out delta (linear_attn.out_proj) - the recurrence's FP32 rows (v_.y_, token t
+        // at y + t * ZV; every single-card sub-path writes them: the fused recurrences via DecRecArgs.y, the
+        // fallback via gdn_step_norm_*), added onto the base's output. Gated host-side at capture; gs_split
+        // keeps its own projection call and stays unwired (the dual-GPU tier gap).
+        if (const int64_t sl = basalt::models::qwen4exp::resident_lora_dense_slot("linear_attn.out_proj", l);
+            sl >= 0)
+            basalt::kernels::lora_delta_epilogue_rows(basalt::models::qwen4exp::engine_lora_active_slots(), sl,
+                                                      v_.y_, ZV, nullptr, 0, v_.bo_, N, n, nullptr, cs);
     };
     if (!native_of(wqkv, v.name("attn_qkv.weight"), err) || !native_of(wg, v.name("attn_gate.weight"), err) ||
         !native_of(wout, v.name("ssm_out.weight"), err))
@@ -82,6 +92,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.dt = (const float*) wdt->data; ra.ssm_a = (const float*) wsa->data; ra.z = v_.z_;
         ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
+        ra.y = v_.y_;   // the runtime LoRA delta's activation: the recurrence's FP32 output (norm_q8 writes it when y is set)
         ra.o = v_.y_; ra.single_in_place = true;
         if (!read_q8) native_quantize_q8_1(xm, v_.xq_, (int) N, n, cs);
         if (z_fork) {
@@ -119,11 +130,13 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     const int gdnf = ((!v_.batch_rec_ || (BASALT_CUDA_CC >= 90 && pair_ok)) && dec_gdn_rec_supported((int) N) && (v_.batch_rec_ || n <= kVerifySegMaxT))
                          ? dec_gdnf_mode() : 0;
     auto rec = [&](const DecRecArgs& ra_in) {
+        DecRecArgs ra = ra_in;
+        ra.y = v_.y_;   // the runtime LoRA delta's activation: the recurrence's FP32 output
 #if BASALT_CUDA_CC >= 90
-        if (v_.batch_rec_) dec_gdn_rec_seg(ra_in, v_.segb_, (size_t) gi * gdn_floats, n, std::min(n, v_.batch_seg_max_), cs);
-        else dec_gdn_rec(ra_in, n, cs);
+        if (v_.batch_rec_) dec_gdn_rec_seg(ra, v_.segb_, (size_t) gi * gdn_floats, n, std::min(n, v_.batch_seg_max_), cs);
+        else dec_gdn_rec(ra, n, cs);
 #else
-        DecRecArgs ra_s = ra_in;
+        DecRecArgs ra_s = ra;
         ra_s.o = v_.y_;
         dec_gdn_rec_split(ra_s, n, cs);
         dec_gdn_rec_norm(ra_s, n, cs);
@@ -184,6 +197,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.dt = (const float*) wdt->data; ra.ssm_a = (const float*) wsa->data; ra.z = v_.z_;
         ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
+        ra.y = v_.y_;   // the runtime LoRA delta's activation: the recurrence's FP32 output
         cudaStreamWaitEvent(cs, v_.ev_join_, 0);
         for (int i = 3; i <= 5; ++i) stamp(cur_step, i);
         {
@@ -204,6 +218,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.dt = (const float*) wdt->data; ra.ssm_a = (const float*) wsa->data; ra.z = v_.z_;
         ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
+        ra.y = v_.y_;   // the runtime LoRA delta's activation: the recurrence's FP32 output
         ra.early_trigger = pdl;   // PDL2: the out projection stages its weights
         if (gdnf_split) {   // z forked beside the split kernel, up to kSegMaxT rows
             if (gdnf == 2) gdnf_z_side();

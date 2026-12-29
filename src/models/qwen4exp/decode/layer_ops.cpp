@@ -174,7 +174,7 @@ st_begin(layer, 15, stream);
     if (const int64_t sl = basalt::models::qwen4exp::resident_lora_dense_slot("linear_attn.out_proj", layer);
         sl >= 0)
         basalt::kernels::lora_delta_epilogue(basalt::models::qwen4exp::engine_lora_active_slots(), sl, b.y,
-                                             nullptr, out, stream);
+                                             nullptr, nullptr, out, stream);
     return true;}
 // ================================ the MoE block ================================
 uint64_t moe_buffers_bytes(const ModelGeometry& g, int64_t k) {    const uint64_t parts[] = {        (uint64_t) g.n_embd * 2,
@@ -262,6 +262,9 @@ if (!w_sgate->native_data || !w_sup->native_data) {
     // plane - there the gate plane IS silu(gate)*up and must be consumed directly (x2 = nullptr); passing
     // the up plane as well would make the kernel compute silu(product)*up, feeding the adapter a
     // double-silu'd wrong activation. native_down is reproduced here exactly as shared_expert.cu decides it.
+    // The scalar gate multiplies the expert's whole output, so the delta carries the gate input (gscale) and the
+    // kernel scales it by the same fast sigmoid the gate kernel applies - the adapter's contribution is gated
+    // exactly like the base.
     if (const int64_t sl =
             basalt::models::qwen4exp::resident_lora_dense_slot("mlp.shared_expert.down_proj", layer);
         sl >= 0) {
@@ -273,6 +276,8 @@ if (!w_sgate->native_data || !w_sup->native_data) {
                                              fused_down
                                                  ? (float*) (sp + basalt::kernels::shared_expert_up_offset(g.n_ff))
                                                  : nullptr,
+                                             (const float*) ((uint8_t*) b.sh_scratch +
+                                                              basalt::kernels::shared_expert_g_offset(g.n_ff)),
                                              b.shared, stream);
     }
     return true;

@@ -44,9 +44,9 @@ inline constexpr uint32_t kLoraSlotExpert = 1u << 1;
 /// the kernels clamp defensively; every adapter in the wild is r <= 64.
 inline constexpr int kLoraDeltaMaxRank = 256;
 
-/// The dense epilogue for one site. No-op when the slot is invalid; otherwise `t = A @ h`, then
-/// `y[o] += scale * sum_k B[o, k] * t[k]`. One block of 256 threads: the work is a rank-long dot per
-/// output row, so the launch is latency-bound and the machine is not the constraint.
+/// The dense epilogue for one site, ONE window row (token). No-op when the slot is invalid; otherwise
+/// `t = A @ h`, then `y[o] += scale * gs * sum_k B[o, k] * t[k]`. One block of 256 threads: the work is a
+/// rank-long dot per output row, so the launch is latency-bound and the machine is not the constraint.
 ///
 /// `h` is the activation the site's matmul consumed, in FP32: `x` when `x2` is null, else the SwiGLU
 /// product `silu(x) * x2`. What the caller passes depends on what its matmul left behind: the attention
@@ -57,15 +57,36 @@ inline constexpr int kLoraDeltaMaxRank = 256;
 /// would double-silu). `x` and `y` are the site's own buffers at
 /// fixed addresses - the graphs captured those pointers, and the base matmul's launch precedes this one in
 /// the captured stream.
-void lora_delta_epilogue(const LoraSlot* d_slots, int64_t slot, const float* x, const float* x2, float* y,
-                         void* stream);
+///
+/// `gscale` (optional, one float for the single row) is the shared expert's per-token scalar gate input,
+/// BEFORE its sigmoid: the gate multiplies the expert's whole output, so an adapter delta on the down
+/// projection must be gated the same way - the kernel scales the delta by the SAME fast sigmoid the gate
+/// kernel uses (`__fdividef(1, 1 + __expf(-g))`, shared_expert.cu), making the factor exact against the
+/// base the gate already applied. Null everywhere else (the GDN and attention sites have no gate).
+void lora_delta_epilogue(const LoraSlot* d_slots, int64_t slot, const float* x, const float* x2,
+                         const float* gscale, float* y, void* stream);
+
+/// The dense epilogue over a BATCHED window (the verify path's T=1..8 rows): one block per row, so ONE
+/// launch where the per-token form would need T - the verify graphs capture every launch, and a captured
+/// window would otherwise carry T nodes per site. Row t's activation is `x + t * xs` (and `x2 + t * x2s`),
+/// its output row `y + t * ys`; the strides are the site's own row widths (the GDN site: ZV and N; the
+/// attention site: NH*HD and N; the shared expert: ffn_width and N). `gscale` is then `[T]` - one gate
+/// input per row - or null. Otherwise identical to `lora_delta_epilogue`, which this file implements as
+/// the T=1 case.
+void lora_delta_epilogue_rows(const LoraSlot* d_slots, int64_t slot, const float* x, int64_t xs,
+                              const float* x2, int64_t x2s, float* y, int64_t ys, int64_t T,
+                              const float* gscale, void* stream);
 
 /// The routed experts' down delta for one token's hit list, ONE launch over all hits. No-op when the slot
 /// is invalid. Block `h` handles hit `h`: its expert is `e_ids[h]` when staged, else `ids[dst[h]]`
-/// (gathered from the layer's on-device routed ids); its activation is the hit's SwiGLU product, which the
-/// grouped expert kernel leaves GATE-MAJOR in the scratch - hit h's product at `x_base + h * ff` (the
-/// in-place swiglu wrote silu(gate)*up over the gate region) - read directly, with no re-silu; its output
-/// row is `out_base + dst[h] * H` - the hit list's own rows, so the delta lands before the combine sums it
+/// (gathered from the layer's on-device routed ids); its activation is the hit's SwiGLU product - with
+/// `x2_base` null, which the grouped expert kernel leaves GATE-MAJOR in the scratch - hit h's product at
+/// `x_base + h * ff` (the in-place swiglu wrote silu(gate)*up over the gate region) - read directly, with
+/// no re-silu; with `x2_base` non-null (the verify path's grouped/glue/vram experts, whose in-place swiglu
+/// runs only to the q8_1 image and leaves the FP32 planes intact), `x_base + h * ff` is the hit's GATE row
+/// and `x2_base + h * ff` its UP row, and the kernel recomputes the product with the same fast silu the
+/// dense epilogue uses. Its output row is
+/// `out_base + dst[h] * H` - the hit list's own rows, so the delta lands before the combine sums it
 /// in.
 ///
 /// `n_hits_dev` selects the count source: null reads the host's `n_hits` (the uncaptured host decode path,
@@ -73,7 +94,7 @@ void lora_delta_epilogue(const LoraSlot* d_slots, int64_t slot, const float* x, 
 /// maximum - and blocks past the count exit), which is what lets one captured graph serve any hit count.
 void lora_delta_experts_epilogue(const LoraSlot* d_slots, int64_t slot, const int32_t* e_ids,
                                  const int32_t* ids, const int32_t* dst, int64_t grid, int64_t n_hits_host,
-                                 const int32_t* n_hits_dev, const float* x_base, int64_t ff, float* out_base,
-                                 int64_t H, int64_t n_expert, void* stream);
+                                 const int32_t* n_hits_dev, const float* x_base, const float* x2_base,
+                                 int64_t ff, float* out_base, int64_t H, int64_t n_expert, void* stream);
 
 }  // namespace basalt::kernels

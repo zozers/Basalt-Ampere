@@ -265,7 +265,7 @@ try {
     // base's quantized image was taken from.
     if (const int64_t sl = basalt::models::qwen4exp::resident_lora_dense_slot("self_attn.o_proj", layer); sl >= 0)
         basalt::kernels::lora_delta_epilogue(basalt::models::qwen4exp::engine_lora_active_slots(), sl,
-                                             b.attn32, nullptr, out, stream);
+                                             b.attn32, nullptr, nullptr, out, stream);
     return true;}
 // ================================ THE DOORBELL ================================
 namespace {}

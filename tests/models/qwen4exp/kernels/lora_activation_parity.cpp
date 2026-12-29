@@ -57,6 +57,29 @@
 //      x2 = the same fp32 buffer on this null-x2 site (the kernel treats x as a gate and recomputes a
 //      product).  Plus the composition (the delta lands on top of a known nonzero base) and the off state.
 //
+//   6. ROWS + GATE (the verify path's batched form, record_gdn/record_qsa/record_layer).  The verify dense
+//      epilogues launch ONE kernel per window (T rows, one block per row) where the session path's
+//      single-token form would need T launches - and the verify graphs capture every launch.  The rows
+//      kernel IS the single-token kernel with the window's strides (lora_delta.cu implements the single
+//      form as its T=1 case), so this section pins: the COMPOSITION (row t of a T-row launch is
+//      BIT-IDENTICAL to the single-token form on the same row, with and without a gate input - the session
+//      and the verify path cannot drift apart); the STRIDES ARE OBSERVABLE (a wrong x stride differs by a
+//      factor; a wrong y stride - or the old per-token wiring's T=1 over the whole buffer - leaves rows
+//      1..T-1 untouched, a structural 1.0 apart); and the GATE (gscale is [T], one gate input per row,
+//      scaled by the SAME fast sigmoid the gate kernel applies; a null gscale - the session shared-expert
+//      bug this fixes - is off by sigma(g), a factor).
+//
+//   7. EXPERTS, TWO-PLANE (the verify path's grouped/glue/vram experts, record_moe).  Those paths' in-place
+//      swiglu runs only to the q8_1 image and leaves the FP32 gate/up planes INTACT, so the epilogue
+//      recomputes silu(gate)*up from the two planes - where the session path's grouped kernel leaves the
+//      product in the gate region (in-place swiglu) and the epilogue reads it directly (x2 null).  Checks:
+//      the premise (hit h's delta is computed from silu(gate[h])*up[h], against an independent double
+//      reference, landing on the dst rows only), the two forms AGREE (the two-plane result matches the
+//      one-plane result fed the host-computed product - the session contract - within fast-silu noise),
+//      both expert-id sources (staged e_ids and ids[dst[h]] gathered) bitwise-identical, and both rival
+//      wirings (x2 null over the GATE plane - raw gate, no silu, no up; and the swapped planes -
+//      silu(up)*gate) observably different.
+//
 // Tolerances: every delta/plane check is a rel-L1 against an independent double reference, bounded at 1e-4
 // (the kernels accumulate in fp32 and the grouped swiglu uses the fast __expf silu; the rivals differ by
 // factors, not percents - the observability thresholds are 0.5 and printed next to every verdict).  The
@@ -74,6 +97,7 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -856,6 +880,341 @@ void section_attention() {
     cudaFree(d_tab); cudaFree(d_tab_off);
 }
 
+// ================================ 6. ROWS + GATE (the verify path's batched form) ================================
+// See the header's section 6.  The rows kernel is the single-token kernel with the window's strides, so the
+// composition check is exact (bit-identical), not tolerance-bound; the rivals are the mis-wirings the new
+// API invites (wrong strides, T=1 over a multi-row buffer, a dropped gate) and must be observably different.
+void section_rows() {
+    std::printf("\nrows + gate (the verify path's batched form): one block per window row, per-row gate scale\n");
+    const long long T = 3, n_in = 64, n_out = 32;
+    const int rank = 2;
+    std::mt19937 rng(777);
+    std::normal_distribution<float> gauss(0.0f, 1.0f);
+
+    DenseAb ab;
+    ab.rank = rank;
+    ab.in = n_in;
+    ab.out = n_out;
+    ab.scale = 1.5f;
+    ab.a.assign((size_t) rank * (size_t) n_in, 0.0f);
+    ab.b.assign((size_t) n_out * (size_t) rank, 0.0f);
+    for (auto& v : ab.a) v = 0.1f * gauss(rng);
+    for (auto& v : ab.b) v = 0.1f * gauss(rng);
+
+    std::vector<float> x((size_t) T * (size_t) n_in);
+    for (auto& v : x) v = gauss(rng);
+    // Gate inputs far from 1: sigma(-2)=0.119, sigma(0.5)=0.622, sigma(-0.3)=0.426 - none near 1, so a
+    // dropped or doubled gate is a factor apart, not a percent.
+    const std::vector<float> g = {-2.0f, 0.5f, -0.3f};
+
+    float* d_a = dalloc<float>(ab.a.size());
+    float* d_b = dalloc<float>(ab.b.size());
+    up(d_a, ab.a);
+    up(d_b, ab.b);
+    k::LoraSlot slot;
+    make_slot(slot, d_a, d_b, rank, (int) n_in, (int) n_out, ab.scale, k::kLoraSlotValid);
+    k::LoraSlot* d_tab = d_table(slot);
+    float* d_x = dalloc<float>(x.size());
+    up(d_x, x);
+    float* d_g = dalloc<float>(g.size());
+    up(d_g, g);
+
+    // ---- the delta against the independent reference, and the composition: row t of the T-row launch is
+    // BIT-IDENTICAL to the single-token form on the same row (the single form IS the rows kernel's T=1).
+    float* d_y_rows = dalloc<float>((size_t) T * (size_t) n_out);
+    k::lora_delta_epilogue_rows(d_tab, 0, d_x, n_in, nullptr, 0, d_y_rows, n_out, T, nullptr, nullptr);
+    const std::vector<float> y_rows = down(d_y_rows, (size_t) T * (size_t) n_out);
+    bool composed = true;
+    double worst_ref = 0.0;
+    for (long long t = 0; t < T; ++t) {
+        float* d_one = dalloc<float>((size_t) n_out);
+        k::lora_delta_epilogue(d_tab, 0, d_x + t * (size_t) n_in, nullptr, nullptr, d_one, nullptr);
+        const std::vector<float> y_one = down(d_one, (size_t) n_out);
+        const std::vector<float> row((size_t) n_out);
+        if (!(rel_l1(std::vector<float>(y_rows.begin() + t * (size_t) n_out, y_rows.end()), y_one) == 0.0))
+            composed = false;
+        const std::vector<float> want = dense_delta_ref(ab, std::vector<float>(x.begin() + t * (size_t) n_in,
+                                                                            x.begin() + (t + 1) * (size_t) n_in));
+        worst_ref = std::max(worst_ref, rel_l1(std::vector<float>(y_rows.begin() + t * (size_t) n_out,
+                                                                   y_rows.begin() + (t + 1) * (size_t) n_out),
+                                               want));
+        cudaFree(d_one);
+    }
+    std::printf("  %-40s %-12s row t == the single-token form on row t (bit-identical)\n",
+                "the batch composes", composed ? "bit-identical" : "*** NO ***");
+    if (!composed) ++g_fail;
+    std::printf("  %-40s %-12s delta == B@(A@x) per row, independent double reference (%.1e worst)\n",
+                "the rows kernel's arithmetic", worst_ref <= 1e-4 ? "yes" : "*** NO ***", worst_ref);
+    if (!(worst_ref <= 1e-4)) ++g_fail;
+
+    // ---- the gate: gscale is [T], one input per row, scaled by the same fast sigmoid the gate kernel uses.
+    // The reference is the ungated delta times sigma(g) in double; the kernel's __expf differs by last bits.
+    float* d_y_g = dalloc<float>((size_t) T * (size_t) n_out);
+    k::lora_delta_epilogue_rows(d_tab, 0, d_x, n_in, nullptr, 0, d_y_g, n_out, T, d_g, nullptr);
+    const std::vector<float> y_g = down(d_y_g, (size_t) T * (size_t) n_out);
+    double worst_gate = 0.0;
+    for (long long t = 0; t < T; ++t) {
+        const std::vector<float> want = dense_delta_ref(ab, std::vector<float>(x.begin() + t * (size_t) n_in,
+                                                                            x.begin() + (t + 1) * (size_t) n_in));
+        const double sg = 1.0 / (1.0 + std::exp(-(double) g[(size_t) t]));
+        std::vector<float> want_g((size_t) n_out);
+        for (long long o = 0; o < n_out; ++o) want_g[(size_t) o] = (float) (want[(size_t) o] * sg);
+        worst_gate = std::max(worst_gate, rel_l1(std::vector<float>(y_g.begin() + t * (size_t) n_out,
+                                                                     y_g.begin() + (t + 1) * (size_t) n_out),
+                                                 want_g));
+        // the single-token form with the same one-float gate is bit-identical to this row - the session and
+        // the verify path's gate wiring cannot drift apart
+        float* d_one_g = dalloc<float>((size_t) n_out);
+        k::lora_delta_epilogue(d_tab, 0, d_x + t * (size_t) n_in, nullptr, &g[(size_t) t], d_one_g, nullptr);
+        const std::vector<float> y_one_g = down(d_one_g, (size_t) n_out);
+        if (!(rel_l1(std::vector<float>(y_g.begin() + t * (size_t) n_out, y_g.begin() + (t + 1) * (size_t) n_out),
+                     y_one_g) == 0.0))
+            composed = false;
+        cudaFree(d_one_g);
+    }
+    std::printf("  %-40s %-12s each row scaled by sigma(g_t), independent reference (%.1e worst)\n",
+                "the gate scales the delta", worst_gate <= 1e-4 ? "yes" : "*** NO ***", worst_gate);
+    if (!(worst_gate <= 1e-4)) ++g_fail;
+    std::printf("  %-40s %-12s single-token form + one-float gate == the row form + [T] gate (bit-identical)\n",
+                "the gate composes", composed ? "bit-identical" : "*** NO ***");
+    if (!composed) ++g_fail;
+
+    // ---- the rivals: every mis-wiring of the new API must be observably different.
+    // (a) wrong x stride (the window's OUTPUT width instead of its input width): rows 1..T-1 read the wrong
+    // activation.
+    float* d_y_rx = dalloc<float>((size_t) T * (size_t) n_out);
+    k::lora_delta_epilogue_rows(d_tab, 0, d_x, n_out, nullptr, 0, d_y_rx, n_out, T, nullptr, nullptr);
+    const double rival_x = rel_l1(y_rows, down(d_y_rx, (size_t) T * (size_t) n_out));
+    std::printf("  %-40s %-12s wrong x stride differs by a factor (%.2f apart)\n", "rival: xs = output width",
+                rival_x >= 0.25 ? "observable" : "*** NO ***", rival_x);
+    if (!(rival_x >= 0.25)) ++g_fail;
+
+    // (b) wrong y stride (all rows into row 0): rows 1..T-1 untouched - a structural 1.0 over that slice.
+    float* d_y_ry = dalloc<float>((size_t) T * (size_t) n_out);
+    k::lora_delta_epilogue_rows(d_tab, 0, d_x, n_in, nullptr, 0, d_y_ry, 0, T, nullptr, nullptr);
+    const std::vector<float> y_ry = down(d_y_ry, (size_t) T * (size_t) n_out);
+    const double rival_ys = rel_l1(std::vector<float>(y_ry.begin() + (size_t) n_out, y_ry.end()),
+                                   std::vector<float>(y_rows.begin() + (size_t) n_out, y_rows.end()));
+    std::printf("  %-40s %-12s rows 1..T-1 untouched - structural over that slice (%.2f apart)\n",
+                "rival: ys = 0", rival_ys >= 0.9 ? "observable" : "*** NO ***", rival_ys);
+    if (!(rival_ys >= 0.9)) ++g_fail;
+
+    // (c) the old per-token wiring's mistake on a window: T=1 over the whole buffer - only row 0 carries a
+    // delta, rows 1..T-1 stay at the base (here, zero).
+    float* d_y_r1 = dalloc<float>((size_t) T * (size_t) n_out);
+    k::lora_delta_epilogue_rows(d_tab, 0, d_x, n_in, nullptr, 0, d_y_r1, n_out, 1, nullptr, nullptr);
+    const std::vector<float> y_r1 = down(d_y_r1, (size_t) T * (size_t) n_out);
+    const double rival_t = rel_l1(std::vector<float>(y_r1.begin() + (size_t) n_out, y_r1.end()),
+                                  std::vector<float>(y_rows.begin() + (size_t) n_out, y_rows.end()));
+    std::printf("  %-40s %-12s T=1 over the window leaves rows 1..T-1 at the base (%.2f apart)\n",
+                "rival: T=1 over a T-row window", rival_t >= 0.9 ? "observable" : "*** NO ***", rival_t);
+    if (!(rival_t >= 0.9)) ++g_fail;
+
+    // (d) the dropped gate - the session shared-expert bug this fixes: the raw delta is off by sigma(g), a
+    // factor (>= 0.38 per row at these gate inputs).
+    const double rival_g = rel_l1(y_g, y_rows);
+    std::printf("  %-40s %-12s the ungated delta is off by sigma(g), a factor (%.2f apart)\n",
+                "rival: gscale = null (the session bug)", rival_g >= 0.3 ? "observable" : "*** NO ***", rival_g);
+    if (!(rival_g >= 0.3)) ++g_fail;
+
+    // ---- the off state: an invalid slot leaves a fresh buffer bit-identically zero, gated or not.
+    k::LoraSlot off_slot = slot;
+    off_slot.flags = 0;
+    k::LoraSlot* d_tab_off = d_table(off_slot);
+    float* d_off = dalloc<float>((size_t) T * (size_t) n_out);
+    k::lora_delta_epilogue_rows(d_tab_off, 0, d_x, n_in, nullptr, 0, d_off, n_out, T, d_g, nullptr);
+    const std::vector<float> zero_ref((size_t) T * (size_t) n_out, 0.0f);
+    const std::vector<float> got_off = down(d_off, (size_t) T * (size_t) n_out);
+    const bool noop = std::memcmp(got_off.data(), zero_ref.data(), zero_ref.size() * sizeof(float)) == 0;
+    std::printf("  %-40s %-12s invalid slot changes nothing\n", "the toggle's off state",
+                noop ? "bit-identical" : "*** FAIL ***");
+    if (!noop) ++g_fail;
+
+    cudaFree(d_a); cudaFree(d_b); cudaFree(d_x); cudaFree(d_g);
+    cudaFree(d_y_rows); cudaFree(d_y_g); cudaFree(d_y_rx); cudaFree(d_y_ry); cudaFree(d_y_r1); cudaFree(d_off);
+    cudaFree(d_tab); cudaFree(d_tab_off);
+}
+
+// ================================ 7. EXPERTS, TWO-PLANE (the verify path's intact planes) ================================
+// See the header's section 7.  The verify path's grouped/glue/vram experts leave the FP32 gate/up planes
+// intact (their in-place swiglu runs only to the q8_1 image), so the epilogue recomputes silu(gate)*up from
+// the two planes; the session path's grouped kernel leaves the product in the gate region and the epilogue
+// reads it directly.  Both forms must agree, and both rivals (raw gate; swapped planes) must be observably
+// different.  The planes are biased positive so every rival's separation is structural, not draw-dependent.
+void section_experts_x2() {
+    std::printf("\nexperts two-plane (the verify path's grouped/glue/vram): silu(gate)*up recomputed from the intact planes\n");
+    const long long n_hits = 4, n_expert = 3, H = 32, n_out_rows = 8;
+    const int rank = 2;
+    std::mt19937 rng(913);
+    std::normal_distribution<float> gauss(0.0f, 1.0f);
+
+    ExpertAb ab;
+    ab.rank = rank;
+    ab.in = (int) H;   // the hit's activation width stands in for ff
+    ab.out = (int) H;
+    ab.n_expert = (int) n_expert;
+    ab.scale = 1.5f;
+    ab.a.assign((size_t) n_expert * rank * (size_t) H, 0.0f);
+    ab.b.assign((size_t) H * (size_t) rank * (size_t) n_expert, 0.0f);
+    for (auto& v : ab.a) v = 0.1f * gauss(rng);
+    for (auto& v : ab.b) v = 0.1f * gauss(rng);
+
+    // gate/up planes, biased positive: silu(gate)*up is then positive-dominant and every rival below is a
+    // factor apart regardless of the draw
+    std::vector<float> gate_plane((size_t) n_hits * (size_t) H), up_plane((size_t) n_hits * (size_t) H);
+    for (auto& v : gate_plane) v = std::fabs(gauss(rng)) + 0.5f;
+    for (auto& v : up_plane) v = std::fabs(gauss(rng)) + 0.5f;
+    std::vector<float> prod((size_t) n_hits * (size_t) H);   // the host-computed product (the one-plane input)
+    for (long long h = 0; h < n_hits; ++h)
+        for (long long i = 0; i < H; ++i)
+            prod[(size_t) h * (size_t) H + (size_t) i] =
+                (float) (silu_d((double) gate_plane[(size_t) h * (size_t) H + (size_t) i]) *
+                         (double) up_plane[(size_t) h * (size_t) H + (size_t) i]);
+    const std::vector<int32_t> e_ids = {0, 1, 2, 1};
+    const std::vector<int32_t> dst = {5, 2, 7, 0};
+    std::vector<int32_t> ids((size_t) n_out_rows, 0);
+    for (long long h = 0; h < n_hits; ++h) ids[(size_t) dst[(size_t) h]] = e_ids[(size_t) h];
+
+    float* d_a = dalloc<float>(ab.a.size());
+    float* d_b = dalloc<float>(ab.b.size());
+    up(d_a, ab.a);
+    up(d_b, ab.b);
+    k::LoraSlot slot;
+    make_slot(slot, d_a, d_b, rank, (int) H, (int) H, ab.scale, k::kLoraSlotValid | k::kLoraSlotExpert);
+    k::LoraSlot* d_tab = d_table(slot);
+    float* d_gate = dalloc<float>(gate_plane.size());
+    up(d_gate, gate_plane);
+    float* d_up = dalloc<float>(up_plane.size());
+    up(d_up, up_plane);
+    float* d_prod = dalloc<float>(prod.size());
+    up(d_prod, prod);
+    int32_t *d_e = nullptr, *d_ids = nullptr, *d_dst = nullptr;
+    ck(cudaMalloc(&d_e, e_ids.size() * sizeof(int32_t)), "malloc e_ids");
+    ck(cudaMemcpy(d_e, e_ids.data(), e_ids.size() * sizeof(int32_t), cudaMemcpyHostToDevice), "h2d e_ids");
+    ck(cudaMalloc(&d_ids, ids.size() * sizeof(int32_t)), "malloc ids");
+    ck(cudaMemcpy(d_ids, ids.data(), ids.size() * sizeof(int32_t), cudaMemcpyHostToDevice), "h2d ids");
+    ck(cudaMalloc(&d_dst, dst.size() * sizeof(int32_t)), "malloc dst");
+    ck(cudaMemcpy(d_dst, dst.data(), dst.size() * sizeof(int32_t), cudaMemcpyHostToDevice), "h2d dst");
+
+    // ---- the premise and the delta: hit h's delta == expert_hit_delta_ref against the INDEPENDENT double
+    // product silu_d(gate)*up, landing on dst[h]'s row over a known nonzero base; non-dst rows untouched.
+    std::vector<float> base((size_t) n_out_rows * (size_t) H);
+    for (auto& v : base) v = 0.3f * gauss(rng);
+    float* d_out = dalloc<float>(base.size());
+    up(d_out, base);
+    k::lora_delta_experts_epilogue(d_tab, 0, d_e, nullptr, d_dst, n_hits, n_hits, nullptr, d_gate, d_up, H,
+                                   d_out, H, n_expert, nullptr);
+    const std::vector<float> after = down(d_out, base.size());
+    long bad = 0, bad_untouched = 0;
+    for (long long h = 0; h < n_hits; ++h) {
+        std::vector<float> h_prod(prod.begin() + (size_t) h * (size_t) H, prod.begin() + (size_t) (h + 1) * (size_t) H);
+        const std::vector<float> want = expert_hit_delta_ref(ab, e_ids[(size_t) h], h_prod);
+        for (long long o = 0; o < H; ++o) {
+            const double meas = (double) after[(size_t) dst[(size_t) h] * (size_t) H + (size_t) o] -
+                                (double) base[(size_t) dst[(size_t) h] * (size_t) H + (size_t) o];
+            const double tol = 1e-3 * std::fabs((double) want[(size_t) o]) +
+                               1e-5 * (1.0 + std::fabs((double) base[(size_t) dst[(size_t) h] * (size_t) H + (size_t) o]));
+            if (!(std::fabs(meas - want[(size_t) o]) <= tol)) ++bad;
+        }
+    }
+    for (long long r = 0; r < n_out_rows; ++r) {
+        bool is_dst = false;
+        for (long long h = 0; h < n_hits; ++h)
+            if (dst[(size_t) h] == r) is_dst = true;
+        if (is_dst) continue;
+        for (long long o = 0; o < H; ++o)
+            if (after[(size_t) r * (size_t) H + (size_t) o] != base[(size_t) r * (size_t) H + (size_t) o])
+                ++bad_untouched;
+    }
+    std::printf("  %-40s %-12s delta == silu_d(gate)*up against the double reference (%ld of %lld outside tol)\n",
+                "the two-plane delta", bad == 0 ? "yes" : "*** NO ***", bad, n_hits * H);
+    if (!(bad == 0)) ++g_fail;
+    std::printf("  %-40s %-12s non-dst rows bit-identically untouched\n", "the delta lands on dst rows only",
+                bad_untouched == 0 ? "yes" : "*** NO ***");
+    if (!(bad_untouched == 0)) ++g_fail;
+
+    // ---- the gathered form (ids[dst[h]], the session_loop token-graph path) is bitwise the staged form.
+    float* d_out2 = dalloc<float>(base.size());
+    up(d_out2, base);
+    k::lora_delta_experts_epilogue(d_tab, 0, nullptr, d_ids, d_dst, n_hits, n_hits, nullptr, d_gate, d_up, H,
+                                   d_out2, H, n_expert, nullptr);
+    const std::vector<float> after2 = down(d_out2, base.size());
+    const bool gathered = std::memcmp(after.data(), after2.data(), after.size() * sizeof(float)) == 0;
+    std::printf("  %-40s %-12s staged e_ids == ids[dst[h]] gathered (bit-identical)\n", "both expert-id sources",
+                gathered ? "bit-identical" : "*** NO ***");
+    if (!gathered) ++g_fail;
+
+    // ---- the two forms AGREE: the two-plane result matches the one-plane form fed the host-computed
+    // product (the session path's in-place-swiglu contract) within the fast silu's noise.
+    float* d_out3 = dalloc<float>(base.size());
+    up(d_out3, base);
+    k::lora_delta_experts_epilogue(d_tab, 0, d_e, nullptr, d_dst, n_hits, n_hits, nullptr, d_prod, nullptr, H,
+                                   d_out3, H, n_expert, nullptr);
+    const std::vector<float> after3 = down(d_out3, base.size());
+    std::vector<float> d2((size_t) n_hits * (size_t) H), d3((size_t) n_hits * (size_t) H);
+    for (long long h = 0; h < n_hits; ++h)
+        for (long long o = 0; o < H; ++o) {
+            d2[(size_t) o] = after[(size_t) dst[(size_t) h] * (size_t) H + (size_t) o] -
+                             base[(size_t) dst[(size_t) h] * (size_t) H + (size_t) o];
+            d3[(size_t) o] = after3[(size_t) dst[(size_t) h] * (size_t) H + (size_t) o] -
+                             base[(size_t) dst[(size_t) h] * (size_t) H + (size_t) o];
+        }
+    const double agree = rel_l1(d2, d3);
+    std::printf("  %-40s %-12s two-plane == one-plane fed the product (%.1e apart)\n",
+                "the session and verify forms agree", agree <= 1e-4 ? "yes" : "*** NO ***", agree);
+    if (!(agree <= 1e-4)) ++g_fail;
+
+    // ---- the rivals: (a) x2 null over the GATE plane - the raw gate, no silu, no up; (b) the swapped
+    // planes - silu(up)*gate.  Both differ by factors on positive-biased planes.
+    float* d_ra = dalloc<float>(base.size());
+    up(d_ra, base);
+    k::lora_delta_experts_epilogue(d_tab, 0, d_e, nullptr, d_dst, n_hits, n_hits, nullptr, d_gate, nullptr, H,
+                                   d_ra, H, n_expert, nullptr);
+    const std::vector<float> after_ra = down(d_ra, base.size());
+    std::vector<float> dra((size_t) n_hits * (size_t) H);
+    for (long long h = 0; h < n_hits; ++h)
+        for (long long o = 0; o < H; ++o)
+            dra[(size_t) o] = after_ra[(size_t) dst[(size_t) h] * (size_t) H + (size_t) o] -
+                              base[(size_t) dst[(size_t) h] * (size_t) H + (size_t) o];
+    const double rival_a = rel_l1(d2, dra);
+    std::printf("  %-40s %-12s the raw gate is not silu(gate)*up (%.2f apart)\n", "rival: x2 null over the gate",
+                rival_a >= 0.25 ? "observable" : "*** NO ***", rival_a);
+    if (!(rival_a >= 0.25)) ++g_fail;
+
+    float* d_rb = dalloc<float>(base.size());
+    up(d_rb, base);
+    k::lora_delta_experts_epilogue(d_tab, 0, d_e, nullptr, d_dst, n_hits, n_hits, nullptr, d_up, d_gate, H,
+                                   d_rb, H, n_expert, nullptr);
+    const std::vector<float> after_rb = down(d_rb, base.size());
+    std::vector<float> drb((size_t) n_hits * (size_t) H);
+    for (long long h = 0; h < n_hits; ++h)
+        for (long long o = 0; o < H; ++o)
+            drb[(size_t) o] = after_rb[(size_t) dst[(size_t) h] * (size_t) H + (size_t) o] -
+                              base[(size_t) dst[(size_t) h] * (size_t) H + (size_t) o];
+    const double rival_b = rel_l1(d2, drb);
+    std::printf("  %-40s %-12s silu(up)*gate is not silu(gate)*up (%.2f apart)\n", "rival: the planes swapped",
+                rival_b >= 0.25 ? "observable" : "*** NO ***", rival_b);
+    if (!(rival_b >= 0.25)) ++g_fail;
+
+    // ---- the off state.
+    k::LoraSlot off_slot = slot;
+    off_slot.flags = 0;
+    k::LoraSlot* d_tab_off = d_table(off_slot);
+    float* d_off = dalloc<float>(base.size());
+    k::lora_delta_experts_epilogue(d_tab_off, 0, d_e, nullptr, d_dst, n_hits, n_hits, nullptr, d_gate, d_up, H,
+                                   d_off, H, n_expert, nullptr);
+    const std::vector<float> got_off = down(d_off, base.size());
+    const bool noop = std::memcmp(got_off.data(), base.data(), base.size() * sizeof(float)) == 0;
+    std::printf("  %-40s %-12s invalid slot changes nothing\n", "the toggle's off state",
+                noop ? "bit-identical" : "*** FAIL ***");
+    if (!noop) ++g_fail;
+
+    cudaFree(d_a); cudaFree(d_b); cudaFree(d_gate); cudaFree(d_up); cudaFree(d_prod);
+    cudaFree(d_e); cudaFree(d_ids); cudaFree(d_dst);
+    cudaFree(d_out); cudaFree(d_out2); cudaFree(d_out3); cudaFree(d_ra); cudaFree(d_rb); cudaFree(d_off);
+    cudaFree(d_tab); cudaFree(d_tab_off);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -869,6 +1228,8 @@ int main(int argc, char** argv) {
     section_shared_fused();
     section_experts();
     section_attention();
+    section_rows();
+    section_experts_x2();
 
     std::printf("\nlora_activation_parity: %d failures\n", g_fail);
     if (g_fail) return 1;

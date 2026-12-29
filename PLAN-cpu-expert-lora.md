@@ -142,9 +142,13 @@ through the fixed path and that the delta reaches the output.
    - `experts live in VRAM ...` is small relative to the total expert footprint,
    - no `lora: layer N ... skipped` warning for layers whose routed experts run on CPU. (Tile/EXL3-v8
      GPU layers still warn - that is the phase-3 refusal and is expected.)
-2. Run the SAME prompt twice, once with `lora` on and once with `lora` off. **The outputs must differ.**
-   Identical outputs mean the delta is not reaching the CPU expert path - a regression of exactly this
-   feature; stop and investigate.
+2. Run the SAME prompt twice, once with `"lora": true` in the request body and once with `"lora":
+   false` (the adapter is OPT-IN - worklog 5g - a request without the field runs the base model).
+   **The outputs must differ.** Identical outputs mean the delta is not reaching the CPU expert path -
+   a regression of exactly this feature; stop and investigate. The sharpest form of this gate is a
+   refusal canary: the base model refuses, the adapter-equipped model answers (or vice versa) -
+   verified 2026-12-29 on the 8 GiB box: two safety canaries flip refuse->comply with `"lora": true`
+   and refuse again with `"lora": false`, 3/3 runs stable despite the box's run-to-run nondeterminism.
 3. After generating, check `decode expert cache hit rate: ...` - it must be LOW, proving the experts
    really ran on the CPU path this feature targets. A high hit rate means the run never exercised the fix.
 4. Optional cross-check: the `lora`-on output with experts in RAM should agree with an all-VRAM `lora`-on

@@ -228,6 +228,14 @@ if(BUILD_TESTING)
   target_include_directories(qwen4exp_lora_runtime_plan_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(qwen4exp_lora_runtime_plan_test PRIVATE model_file artifact warnings)
   basalt_cpu_test(NAME qwen4exp_lora_runtime_plan_test COMMAND qwen4exp_lora_runtime_plan_test)
+  # Tier 1: the REAL Heretic adapter (nchapman/Qwen4-35B-A3B-Heretic-LoRA) through the runtime loader's host
+  # path - the placed delta must be byte-for-byte the adapter's (placement, GDN stored-order permutation, fused
+  # expert gather). Host only; skips (exit 0) unless BASALT_LORA_REAL_ADAPTER points at an adapter_model.safetensors
+  # (the 82 MB weights are not in the repo), so it is inert in CI and runs wherever the adapter is present.
+  add_executable(qwen4exp_lora_real_adapter_test tests/models/qwen4exp/lora_runtime_real_adapter_test.cpp)
+  target_include_directories(qwen4exp_lora_real_adapter_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(qwen4exp_lora_real_adapter_test PRIVATE model_file artifact warnings)
+  basalt_cpu_test(NAME qwen4exp_lora_real_adapter_test COMMAND qwen4exp_lora_real_adapter_test)
   # the runtime LoRA's path-coverage gate (host only): every decode path that computes a hooked matmul
   # calls the delta epilogue, or is a documented deferral - and a path file that references a hooked weight
   # name without a table entry fails, so a path can never be silently missed again (worklog 5l/5m)

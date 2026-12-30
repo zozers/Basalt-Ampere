@@ -17,7 +17,8 @@ from serve.config import checked_sampling
 from serve.frontend import anthropic_to_messages
 from serve.api.openai import checked_n, checked_return_progress, checked_stream_options, openai_chunks, openai_collect
 from serve.api.responses import ResponsesError
-from serve.prompt import ContextOverflow, primed
+from serve.prompt import ADAPTER_KEY, ContextOverflow, checked_lora, primed
+from serve.adapted import AdaptedService
 from serve.service import _debug_req
 from serve.api.structured import anthropic_format, check_format
 from serve.util.text import stop_strings
@@ -35,6 +36,13 @@ def json_bytes(obj) -> bytes:
 class ChatRoutes:
     """The Handler methods behind /v1/chat/completions, /v1/responses and /v1/messages."""
 
+    def _lora_optin(self, req) -> None:
+        """The body's `lora` field: true opts this request into the entry's toggleable adapter (a 400 for anything
+        else, and for the field on a model that carries none). Absent or false sets nothing: the request runs base."""
+        name = checked_lora(req, self.svc.model, self.svc.lora_adapter, adapted=isinstance(self.svc, AdaptedService))
+        if name:
+            req[ADAPTER_KEY] = name
+
     def _openai(self, req):
         messages, tools, kw = self.svc.dialect.openai_to_messages(req)
         session = self._session_id(req)
@@ -43,6 +51,7 @@ class ChatRoutes:
         kw.update(self.svc.dialect.format_kwargs(req.get("response_format")))
         self.svc.require_grammar(req.get("response_format"))
         checked_sampling(req)                             # a sampling value out of range is a 400 likewise
+        self._lora_optin(req)                             # and the body's lora field: a 400 likewise
         checked_n(req)                                   # and an n other than 1: one choice per request
         include_usage = checked_stream_options(req)       # and a stream_options that is not an object
         self.svc.require_more_samplers(req)              # likewise a sampler the server was not started for
@@ -257,6 +266,7 @@ class ChatRoutes:
         try:
             checked_sampling(req)
             self.svc.require_more_samplers(req)
+            self._lora_optin(req)
         except ValueError as e:
             raise ResponsesError(str(e), str(e).split(":")[0]) from None
         req[LOGPROBS_KEY] = responses_api.requested_logprobs(req)
@@ -299,6 +309,7 @@ class ChatRoutes:
             tools, choice, req.get("tools"), response_format, parallel), tools)
         self.svc.reasoning_budget(req)                         # a bad value is a 400 before streaming
         checked_sampling(req)                             # likewise a sampling value out of range
+        self._lora_optin(req)                             # likewise the body's lora field
         self.svc.require_more_samplers(req)              # likewise a sampler the server was not started for
         req[LOGPROBS_KEY] = checked_logprobs(req)         # Basalt's logprobs, as Chat Completions takes them
         stop_strings(req)                                 # likewise a bad stop

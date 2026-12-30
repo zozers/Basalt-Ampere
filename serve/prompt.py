@@ -6,6 +6,7 @@ reply segment, engines that take ids), and `+` gives the id list those paths ext
 """
 from __future__ import annotations
 
+import json
 import re
 
 from serve.engine.errors import KvRoomRefused, split_err
@@ -41,6 +42,26 @@ def room_error(n: int, ctx: int) -> ContextOverflow:
     return ContextOverflow("request exceeds the context window: "
                       f"prompt ({n} tokens) leaves no room to answer in the context "
                       f"({ctx}); requests are never truncated", prompt=n, context=ctx)
+
+
+def checked_lora(req: dict, model: str, lora_adapter, adapted: bool = False):
+    """The request's `lora` field: the engine name of the model's toggleable adapter when the request opts in
+    (`true`), None when it does not (absent or `false`) — the caller sets ADAPTER_KEY to it, and the engine line
+    then carries adapter=<name> as an adapter entry's does. ValueError — a 400 before streaming — for a value that
+    is not a boolean, for `true` on a model that carries no toggleable adapter (an entry whose "adapter" sets
+    "toggle": true), and for the field on an adapter entry, whose adapter always applies."""
+    v = req.get("lora")
+    if v is None:
+        return None
+    if not isinstance(v, bool):
+        raise ValueError(f"lora: expected true or false, not {json.dumps(v)}")
+    if adapted:
+        raise ValueError(f"lora: {model} is an adapter entry and always runs with its adapter; the field belongs on "
+                         'a model entry whose "adapter" sets "toggle": true')
+    if not lora_adapter:
+        raise ValueError(f"lora: {model} carries no toggleable adapter; set \"toggle\": true on its adapter "
+                         "(docs/configuration/adapters.md)")
+    return lora_adapter if v else None
 
 
 def overflow_error(n: int, max_new: int, ctx: int) -> ContextOverflow:

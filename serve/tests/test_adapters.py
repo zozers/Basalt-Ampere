@@ -18,7 +18,7 @@ from serve.engine.mock import MockEngine  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
 from serve.frontend import ChatTemplate  # noqa: E402
 from serve.handler import serve  # noqa: E402
-from serve.prompt import ADAPTER_KEY  # noqa: E402
+from serve.prompt import ADAPTER_KEY, checked_lora  # noqa: E402
 from serve.router import Router  # noqa: E402
 from serve.service import Service  # noqa: E402
 from serve.startup import Registry  # noqa: E402
@@ -97,6 +97,32 @@ class Config(Files):
         with mock.patch("serve.config.engine_flags_of", return_value={"--adapter"}):
             self.assertEqual(bench_args(path, "engine")[-2:], ["--adapter", str(self.here / "always")])
 
+    def test_toggle_loads_the_adapter_under_its_own_name(self):
+        path = self.file({**BASE, "adapter": {"file": "lowdrift", "toggle": True, "scale": 0.5}})
+        settings = model_settings(build_parser(), ["--config", path])
+        a, _, words, _ = settings[0]
+        got = [words[i + 1] for i, w in enumerate(words) if w == "--adapter"]
+        self.assertEqual(got, [str(self.here / "lowdrift") + ",scale=0.5,name=lora"])
+        self.assertEqual(a.toggle_adapter, "lora")
+        self.assertEqual(a.adapter_files, [str(self.here / "lowdrift")])
+        # without "toggle" the entry's adapter stays always-on and unnamed, as before
+        settings = model_settings(build_parser(), ["--config", self.file({**BASE, "adapter": "always"})])
+        a, _, words, _ = settings[0]
+        self.assertEqual([words[i + 1] for i, w in enumerate(words) if w == "--adapter"], [str(self.here / "always")])
+        self.assertIsNone(a.toggle_adapter)
+
+    def test_toggle_errors(self):
+        for entries, path, text in (
+                ([BASE, {"alias": "x", "base": "Qwen4", "adapter": {"file": "a", "toggle": True}}],
+                 "models[1].adapter", "always runs with its adapter"),
+                ([{**BASE, "adapter": {"file": "a", "toggle": 1}}], "models[0].adapter", "toggle is true or false"),
+                ([{**BASE, "adapter": [{"file": "a", "toggle": True}, "b"]}], "models[0].adapter", "toggle must match")):
+            found = problems(self.file(*entries))
+            self.assertEqual([e["path"] for e in found], [path], found)
+            self.assertIn(text, found[0]["message"])
+            with self.assertRaises(ValueError):
+                load_config_file(self.file(*entries), build_parser())
+
 
 class Requests(unittest.TestCase):
     def setUp(self):
@@ -147,6 +173,45 @@ class Requests(unittest.TestCase):
         for field in ("adapter", "_adapter", "('adapter',)"):
             self.chat("Qwen4", **{field: "Qwen4%20pi"})
             self.assertNotIn("adapter=", ProcessEngine.sampling_keys(self.engine.requests[-1][1]))
+
+    def test_lora_field_opts_into_the_entrys_toggle_adapter(self):
+        self.svc.lora_adapter = "lora"
+        status, reply = self.chat("Qwen4", lora=True)
+        self.assertEqual(status, 200)
+        sampling = self.engine.requests[-1][1]
+        self.assertEqual(sampling.get(ADAPTER_KEY), "lora")
+        self.assertIn("adapter=lora", ProcessEngine.sampling_keys(sampling))
+        for extra in ({}, {"lora": False}):                 # absent and false run the base: no adapter word on the line
+            self.assertEqual(self.chat("Qwen4", **extra)[0], 200)
+            self.assertNotIn("adapter=", ProcessEngine.sampling_keys(self.engine.requests[-1][1]))
+        self.assertEqual(self.ask("POST", "/v1/completions",
+                                  {"model": "Qwen4", "prompt": "hi", "max_tokens": 4, "lora": True})[0], 200)
+        self.assertEqual(self.engine.requests[-1][1][ADAPTER_KEY], "lora")
+
+    def test_lora_field_is_refused_where_nothing_toggles(self):
+        for body in ({"lora": True}, {"lora": "yes"}, {"lora": 1}, {"lora": False}):   # the field itself is the error there
+            self.assertEqual(self.chat("Qwen4", **body)[0], 400)
+        self.svc.lora_adapter = "lora"
+        for body in ({"lora": True}, {"lora": False}):      # an adapter entry always runs with its adapter
+            self.assertEqual(self.chat("Qwen4 pi", **body)[0], 400)
+
+    def test_models_flags_the_toggle_entry(self):
+        rows = self.ask("GET", "/v1/models")[1]["data"]
+        self.assertNotIn("lora_runtime", rows[0].get("basalt") or {})
+        self.svc.lora_adapter = "lora"
+        rows = self.ask("GET", "/v1/models")[1]["data"]
+        self.assertTrue(rows[0]["basalt"]["lora_runtime"])
+        self.assertNotIn("lora_runtime", rows[1].get("basalt") or {})   # the adapter entry's row carries none
+
+    def test_checked_lora(self):
+        self.assertIsNone(checked_lora({}, "Qwen4", "lora"))
+        self.assertIsNone(checked_lora({"lora": False}, "Qwen4", "lora"))
+        self.assertEqual(checked_lora({"lora": True}, "Qwen4", "lora"), "lora")
+        for req, model, name, adapted in (({"lora": "yes"}, "Qwen4", "lora", False), ({"lora": 1}, "Qwen4", "lora", False),
+                                          ({"lora": True}, "Qwen4", None, False), ({"lora": True}, "Qwen4 pi", None, True),
+                                          ({"lora": False}, "Qwen4 pi", None, True)):
+            with self.assertRaises(ValueError, msg=f"{req} {model} {adapted}"):
+                checked_lora(req, model, name, adapted=adapted)
 
     def test_models_lists_the_parent(self):
         rows = self.ask("GET", "/v1/models")[1]["data"]

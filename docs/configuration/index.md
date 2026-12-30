@@ -327,7 +327,7 @@ Diagnostic flags: [diagnostics](diagnostics.md).
 <!-- flag rows: server engine -->
 | Setting | Where | Type, values | Default | What it does |
 | --- | --- | --- | --- | --- |
-| `adapter` | entry only | a file, `{"file": FILE, "scale": S, "layers": [A, B], "mode": "add", "decode-only": true}` or a list | off | Flash-Next, Qwen4-35B-A3B, Muse Glimmer 1.5, Mistral 5 Nano and DeepSeek 4.1. A LoRA adapter or a control vector beside the model; with `base` in place of `model`, a model name of its own ([adapters](adapters.md)). |
+| `adapter` | entry only | a file, `{"file": FILE, "scale": S, "layers": [A, B], "mode": "add", "decode-only": true, "toggle": true}` or a list | off | Flash-Next, Qwen4-35B-A3B, Muse Glimmer 1.5, Mistral 5 Nano and DeepSeek 4.1. A LoRA adapter or a control vector beside the model; with `base` in place of `model`, a model name of its own; `"toggle": true` keeps it resident and applies it per request only when the body says `"lora": true` ([adapters](adapters.md)). |
 | `ablate` | entry or engine | file | off | Flash-Next and Qwen4-35B-A3B: a `controlvector` GGUF of `direction.<layer>` unit rows at layers 1 to the last (layer 0 carries none), projected out of the stream after the FFN write (`h <- h - (h.v) v`). Muse Glimmer 1.5: an OpenUncensored `abliteration_edit.safetensors` of `V.layers.<layer>.{attn,mlp}.{V,s}` FP32 directions and strengths, projected out of each sublayer output before its post-norm (`o <- o - s (o.v) v`). |
 | `loop` | entry or engine | path | off | Qwen4-35B-A3B loop adapter directory or safetensors file. |
 | `loop-depth` | entry or engine | integer | adapter | Core passes up to the trained depth. |

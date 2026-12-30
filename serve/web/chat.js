@@ -359,10 +359,11 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   const KEY = "basalt.chat";
   const get = k => { try { return sessionStorage.getItem(k); } catch (_) { return null; } };
   const put = (k, v) => { try { sessionStorage.setItem(k, v); } catch (_) { /* private mode */ } };
-  let S = { msgs: [], think: true, ctx: false, open: false, draft: "" };
+  let S = { msgs: [], think: true, ctx: false, lora: false, open: false, draft: "" };
   try { Object.assign(S, JSON.parse(get(KEY) || "{}")); } catch (_) { /* a damaged copy starts fresh */ }
   if (!Array.isArray(S.msgs)) S.msgs = [];
   S.ctx = S.ctx === true;
+  S.lora = S.lora === true;
   S.open = false;                                 // a load or refresh never opens the drawer
   const save = () => put(KEY, JSON.stringify(S));
   let root, log, ta, ctl = null, streaming = false, streamingSalty = false;
@@ -372,6 +373,9 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   const choices = () => { const M = BTBar.snapshot(); return M ? (M.models || []).filter(m => m.status.value === "loaded" && m.parked_mib == null) : []; };
   // the model the chat sends to: the one picked while it stays loaded, else the first loaded and awake
   const target = () => (S.pick && choices().some(m => m.id === S.pick) ? S.pick : BTBar.model());
+  // whether the model the chat talks to carries a toggleable adapter (the entry's "adapter" with "toggle": true):
+  // the composer's LoRA toggle only shows then, and only a request sent with it on says "lora": true (opt-in)
+  const modelLora = () => { const m = choices().find(x => x.id === target()); return !!(m && m.basalt && m.basalt.lora_runtime); };
   // the top bar's sleep icon, lit as on its model rows: an asleep model's mark (the row's label says it)
   const ZZZ = `<svg class="ic zz" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8.5h4.5L2 14h4.5M8.5 5H12L8.5 9H12M13 2h2l-2 2.6h2"/></svg>`;
 
@@ -691,6 +695,11 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     const th = root.querySelector("[data-think]"), tl = t(S.think ? "chat.thinkOn" : "chat.thinkOff");
     th.title = tl; th.setAttribute("aria-label", tl);
     th.setAttribute("aria-pressed", String(S.think));
+    const lo = root.querySelector("[data-lora]"), have = modelLora();
+    lo.hidden = !have;                                    // the toggle exists only where an adapter is toggleable
+    const lt = t(S.lora ? "chat.loraOn" : "chat.loraOff");
+    lo.title = lt; lo.setAttribute("aria-label", lt);
+    lo.setAttribute("aria-pressed", String(S.lora));
     root.querySelector("[data-send]").textContent = t(streaming ? "chat.stop" : "chat.send");
     root.querySelector("[data-send]").classList.toggle("q", streaming);
     const cx = root.querySelector("[data-ctx]"), cl = docsErr ? t("chat.ctxNoDocs", { reason: docsErr }) : t(S.ctx ? "chat.ctxOn" : "chat.ctxOff");
@@ -733,6 +742,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   async function streamOnce(m, messages, signal, tools) {
     const body = { model: sending, stream: true, stream_options: { include_usage: true }, messages,
       chat_template_kwargs: { enable_thinking: !!S.think } };
+    if (S.lora && modelLora()) body.lora = true;         // opt-in: the adapter applies only when the toggle is on
     if (tools) body.tools = tools;
     if (!S.think) body.reasoning_effort = "none";
     const t0 = performance.now(), acc = [];
@@ -817,7 +827,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       + `<button type="button" class="x" data-close data-i18n-aria-label="chat.close" data-i18n-title="chat.close"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`
       + `</div><div class="clog" role="log" aria-live="off"></div>`
       + `<button type="button" class="bub" data-buddy></button>`
-      + `<div class="cin"><div class="cbox"><textarea rows="1" data-i18n-aria-label="chat.message" data-i18n-placeholder="chat.placeholder"></textarea></div><button type="button" class="btn sm" data-send></button></div><div class="copt"><button type="button" class="tg" data-think aria-pressed="true"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a3 3 0 1 0-6 .1 4 4 0 0 0-2.5 5.8 4 4 0 0 0 .5 6.6A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 6 .1 4 4 0 0 1 2.5 5.8 4 4 0 0 1-.5 6.6A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg><span data-i18n="chat.thinking"></span></button><button type="button" class="tg" data-ctx aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.48 9.21L22.11 10.72L22.11 13.76L19.48 15.27L16.85 13.76L16.85 10.72Z M15.74 15.69L18.37 17.20L18.37 20.24L15.74 21.75L13.12 20.24L13.12 17.20Z M8.26 15.69L10.88 17.20L10.88 20.24L8.26 21.75L5.63 20.24L5.63 17.20Z M4.52 9.21L7.15 10.72L7.15 13.76L4.52 15.27L1.89 13.76L1.89 10.72Z M8.26 2.73L10.88 4.24L10.88 7.28L8.26 8.79L5.63 7.28L5.63 4.24Z M15.74 2.73L18.37 4.24L18.37 7.28L15.74 8.79L13.12 7.28L13.12 4.24Z" stroke-linejoin="round"/><path d="M12.00 9.21L14.62 10.72L14.62 13.76L12.00 15.27L9.38 13.76L9.38 10.72Z" fill="currentColor" stroke-linejoin="round"/></svg><span>Salty</span></button><span class="grow"></span><span class="cu" data-i18n-title="chat.ctxUse"></span></div>`;
+      + `<div class="cin"><div class="cbox"><textarea rows="1" data-i18n-aria-label="chat.message" data-i18n-placeholder="chat.placeholder"></textarea></div><button type="button" class="btn sm" data-send></button></div><div class="copt"><button type="button" class="tg" data-think aria-pressed="true"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a3 3 0 1 0-6 .1 4 4 0 0 0-2.5 5.8 4 4 0 0 0 .5 6.6A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 6 .1 4 4 0 0 1 2.5 5.8 4 4 0 0 1-.5 6.6A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg><span data-i18n="chat.thinking"></span></button><button type="button" class="tg" data-lora aria-pressed="false" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 0 1-5.5 5.5 5.5 5.5 0 0 1-5.5-5.5V8ZM12 17v4"/></svg><span data-i18n="chat.lora"></span></button><button type="button" class="tg" data-ctx aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.48 9.21L22.11 10.72L22.11 13.76L19.48 15.27L16.85 13.76L16.85 10.72Z M15.74 15.69L18.37 17.20L18.37 20.24L15.74 21.75L13.12 20.24L13.12 17.20Z M8.26 15.69L10.88 17.20L10.88 20.24L8.26 21.75L5.63 20.24L5.63 17.20Z M4.52 9.21L7.15 10.72L7.15 13.76L4.52 15.27L1.89 13.76L1.89 10.72Z M8.26 2.73L10.88 4.24L10.88 7.28L8.26 8.79L5.63 7.28L5.63 4.24Z M15.74 2.73L18.37 4.24L18.37 7.28L15.74 8.79L13.12 7.28L13.12 4.24Z" stroke-linejoin="round"/><path d="M12.00 9.21L14.62 10.72L14.62 13.76L12.00 15.27L9.38 13.76L9.38 10.72Z" fill="currentColor" stroke-linejoin="round"/></svg><span>Salty</span></button><span class="grow"></span><span class="cu" data-i18n-title="chat.ctxUse"></span></div>`;
     document.body.append(root);
     BTI18N.apply(root);
     log = root.querySelector(".clog"); ta = root.querySelector("textarea");
@@ -838,6 +848,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       else if (b.hasAttribute("data-close")) setOpen(false);
       else if (b.hasAttribute("data-new")) newChat();
       else if (b.hasAttribute("data-think")) { S.think = !S.think; save(); chrome(); }
+      else if (b.hasAttribute("data-lora")) { S.lora = !S.lora; save(); chrome(); }
       else if (b.hasAttribute("data-ctx")) { if (!docsErr) { S.ctx = !S.ctx; save(); chrome(); } }
       else if (b.dataset.tl != null) { const m = S.msgs[+b.dataset.tl]; if (m) { m.open = !m.open; save(); draw(false); } }
       else if (b.dataset.th != null) { const m = S.msgs[+b.dataset.th]; if (m) { m.open = !m.open; save(); draw(false); } }

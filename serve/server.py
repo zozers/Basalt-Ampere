@@ -296,6 +296,7 @@ def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: lis
     cfg["items"] = with_spec(cfg["items"], cfg.get("spec"))
     if a.alias and not pack:
         cfg["model_name"] = a.alias
+    cfg["toggle_adapter"] = getattr(a, "toggle_adapter", None)   # the entry's "toggle" adapter's engine name, or None
     if not cfg.get("model_name") and a.model:
         cfg["model_name"] = Path(a.model).name
     return cfg
@@ -541,6 +542,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
     svc.gpu_index = svc.gpu_indices[0]
     svc.vision_card = vision_card(cfg["vision"].get("mode")) if cfg.get("vision") else None   # a numbered sidecar's card
     svc.kv_formats = cfg.get("kv")
+    svc.lora_adapter = cfg.get("toggle_adapter")   # the entry's toggleable adapter: a request opts in with "lora": true
     # what the console's model menu shows: the cards and whether it reads video, and in its tooltip the KV type and slots;
     # the cards' nvidia-smi numbers name them for the chat's Salty
     svc.card = {k: v for k, v in {"gpus": len(svc.gpu_indices), "gpu_ids": list(svc.gpu_indices),

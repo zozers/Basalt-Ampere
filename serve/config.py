@@ -134,6 +134,7 @@ class ModelEntry:
     index: int = 0                              # its place in the file's "models"
     adapters: list[adapters.AdapterEntry] = field(default_factory=list)    # the entries that name it as their base
     adapter_files: list[str] = field(default_factory=list)                 # its own "adapter"
+    toggle_adapter: str | None = None                                      # its "toggle" adapter's engine name (adapters.TOGGLE_NAME), or None
     draft_vocab: tuple[str, str] | None = None                             # its effective setting name and file
 
 
@@ -357,11 +358,12 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
         entry_model: dict[str, list[str]] = {}
         entry_engine: dict[str, list[str]] = {}
         adapter_files: list[str] = []
+        toggle_adapter: str | None = None
         for key, value in entry.items():
             try:
                 name = config_name(key)
                 if name == "adapter":
-                    entry_engine[name], adapter_files = adapters.read(f"{where}.{key}", value, here)
+                    entry_engine[name], adapter_files, toggle_adapter = adapters.read(f"{where}.{key}", value, here)
                 elif name in ENTRY_OPTIONS or name in MODEL_OPTIONS:
                     entry_model[name] = option_words(where, key, value, known[name], here)
                 elif name in known:
@@ -383,7 +385,7 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
         draft_where = where if "draft-vocab" in entry_engine else "engine"
         draft_vocab = (draft_where + ".draft-vocab", draft[1]) if len(draft) == 2 else None
         models.append(ModelEntry(str(here / os.path.expanduser(entry["model"])), argv, s_words, own_words, vision_exe, i,
-                                 adapter_files=adapter_files, draft_vocab=draft_vocab))
+                                 adapter_files=adapter_files, toggle_adapter=toggle_adapter, draft_vocab=draft_vocab))
     for a in adapted:
         base = next(m for m in models if m.index == a.base)
         base.adapters.append(a)
@@ -416,7 +418,7 @@ def adapter_entry(i: int, entries: list[dict], shared: dict[str, list[str]], kno
         try:
             name = config_name(key)
             if name == "adapter":
-                words, files = adapters.read(f"{where}.{key}", value, here, alias if isinstance(alias, str) else "?")
+                words, files, _toggle = adapters.read(f"{where}.{key}", value, here, alias if isinstance(alias, str) else "?")
             elif name == "model":
                 raise ValueError(f'{where}.{key}: an entry with a "base" runs on that entry\'s model: leave "model" out')
             elif name in adapters.OPTIONS:
@@ -456,6 +458,7 @@ def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None, te
         settings = parse_settings(ap, cli, cfg.server_argv, entry.argv, kept + entry.own_words)
         settings[0].skipped = skipped
         settings[0].adapter_files = entry.adapter_files
+        settings[0].toggle_adapter = entry.toggle_adapter
         settings[0].adapters = [(e, parse_settings(ap, cli, cfg.server_argv, e.argv)[0]) for e in entry.adapters]
         out.append(settings)
     return out
@@ -470,7 +473,7 @@ def parse_settings(ap: argparse.ArgumentParser, cli: list[str], server_argv=(), 
     file_argv, file_words = [*server_argv, *model_argv], list(words)
     a = ap.parse_known_args(file_argv + cli)[0]
     a.skipped = []
-    a.adapters, a.adapter_files = [], []        # a config file's (model_settings)
+    a.adapters, a.adapter_files, a.toggle_adapter = [], [], None        # a config file's (model_settings)
     a.sampling_launch = {k: getattr(a, k) for k in SAMPLING_KEYS if getattr(a, k) is not None}
     a.sampling_cli = {k for k in a.sampling_launch if getattr(a_cli, k) is not None}
     a.pricing_cli = set()

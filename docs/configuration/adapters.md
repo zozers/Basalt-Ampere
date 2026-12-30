@@ -46,8 +46,22 @@ A file name, an object, or a list of these. A list is added up into one adapter.
 | `layers` | `[first, last]`: only these layers. All by default |
 | `mode` | For a control vector, and required unless its file names one: `add` adds it to the residual stream, `project` removes its direction from it. A LoRA takes none |
 | `decode-only` | For a control vector only (`false` by default). When `true`, prompts run neutrally on the base model so KV, RAM, and disk caches are shared with the base model, and the vector steers only decode; the neutral prompt state is restored when the reply ends. Refused on weight or embedding LoRAs |
+| `toggle` | Model entries only (`false` by default). When `true`, the adapter loads at start and stays resident, but applies only to requests whose body says `"lora": true`; a request that leaves the field out, or says `false`, runs the base. Flipping is per request and costs nothing to reload: nothing is re-captured or rewritten. The web chat shows a LoRA toggle for such models. An entry with a `base` refuses it — it always runs with its adapter |
 
 Two strengths of one adapter are two entries.
+
+### A toggle adapter: on and off per request
+
+A model entry's `adapter` with `"toggle": true` loads at start and stays in VRAM, but applies only to
+requests whose body says `"lora": true`; a request that leaves the field out, or says `false`, runs the
+base model. The flip is per request and free: nothing reloads, re-captures or rewrites — the engine binds
+each request to its adapter at admission, and base and adapted requests may be in flight at the same
+time (they just do not share one batch, as any two adapters' do not). The web chat shows a LoRA toggle
+for such models and sends `"lora": true` with the message when it is on; the raw and Kobold APIs take
+the same boolean in the request object, and a request line may name the adapter directly with
+`adapter=lora` (the engine name a toggle adapter loads under). The `lora` field on a model that carries
+no toggle adapter — or on an entry with a `base` — is a 400 naming the model. The set of adapter files
+stays fixed at start: switching between different files still needs a restart.
 
 Without a config file, `--adapter FILE[,scale=S][,layers=A-B][,mode=add|project][,decode-only=1|0]` on the `basalt serve` command line is always on.
 
@@ -98,7 +112,9 @@ all replicas, not just requests for that adapter.
 
 ## Limits
 
-- **Adapters are chosen at the start.** To add or change one, restart the server.
+- **Adapters are chosen at the start.** To add or change one, restart the server. (A `"toggle"` adapter is
+  the exception for on and off: its factors stay resident and each request chooses them with `"lora": true`
+  — but loading a different file still needs a restart.)
 - **They take VRAM for as long as the server runs:** from about 1 MB for a small one to several hundred MB for a high rank over every
   layer. Single-step BF16 and F16 LoRA factors stay 16-bit in VRAM (widened as kernels read them), while FP32 files, Q8_0 files,
   mixed-type pairs and steps summed at the same projection stay FP32. The expert cache gets that much less, and the first requests with an adapter take a little more of it. On a card that does not

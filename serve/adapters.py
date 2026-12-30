@@ -16,8 +16,11 @@ OPTIONS = frozenset({
     "temperature", "top-p", "top-k", "min-p", "presence-penalty", "frequency-penalty", "repetition-penalty", "penalty-last-n",
     "seed", "reasoning-effort", "reasoning-budget-tokens", "reasoning-wrap-up", "thinking-loop-tokens", "thinking-max-codeblocks",
     "answer-room", "fit-max-tokens"})
-KEYS = ("file", "scale", "layers", "mode", "decode-only")
+KEYS = ("file", "scale", "layers", "mode", "decode-only", "toggle")
 MODES = ("add", "project")
+TOGGLE_NAME = "lora"      # the engine-side name a model entry's "toggle" adapter loads under: a request opts into it
+                          # with adapter=TOGGLE_NAME on the engine line, or with the body's "lora": true, which serve
+                          # translates to that word (serve/prompt.py's checked_lora)
 
 
 @dataclass
@@ -41,15 +44,17 @@ def engine_name(alias: str) -> str:
     return quote(alias, safe="/:@+")
 
 
-def read(where: str, value, here: Path, alias: str | None = None) -> tuple[list[str], list[str]]:
-    """The `--adapter` words of an `adapter` setting, and its files: a file, {"file": ..., "scale": ..., "layers": [A, B],
-    "mode": ..., "decode-only": ...}, or a list of these, which are summed. ValueError for anything else."""
+def read(where: str, value, here: Path, alias: str | None = None) -> tuple[list[str], list[str], str | None]:
+    """The `--adapter` words of an `adapter` setting, its files, and the engine name of its "toggle" adapter (None when
+    the setting does not set one): a file, {"file": ..., "scale": ..., "layers": [A, B], "mode": ..., "decode-only": ...,
+    "toggle": ...}, or a list of these, which are summed. ValueError for anything else."""
     words: list[str] = []
     files: list[str] = []
     items = value if isinstance(value, list) else [value]
     if not items:
         raise ValueError(f"{where}: an empty list names no file")
     decode_only_seen: bool | None = None
+    toggle_seen: bool | None = None
     for item in items:
         spec = {"file": item} if isinstance(item, str) else item
         if not isinstance(spec, dict):
@@ -57,7 +62,7 @@ def read(where: str, value, here: Path, alias: str | None = None) -> tuple[list[
         unknown = [k for k in spec if k not in KEYS]
         if unknown:
             raise ValueError(f"{where}: {unknown[0]!r} is not a setting of an adapter ({', '.join(KEYS)})")
-        file, scale, layers, mode, decode_only = (spec.get(k) for k in KEYS)
+        file, scale, layers, mode, decode_only, toggle = (spec.get(k) for k in KEYS)
         if not isinstance(file, str) or not file.strip() or any(c in file for c in "\0\r\n"):
             raise ValueError(f'{where}: "file" names the adapter\'s file or folder')
         path = str(here / os.path.expanduser(file))
@@ -87,11 +92,25 @@ def read(where: str, value, here: Path, alias: str | None = None) -> tuple[list[
             raise ValueError(f"{where}: decode-only must match across every file of the same adapter")
         if item_decode_only:
             text += ",decode-only=1"
+        item_toggle = False
+        if "toggle" in spec:
+            if alias is not None:
+                raise ValueError(f'{where}: an entry with a "base" always runs with its adapter; "toggle" belongs on a '
+                                 "model entry's adapter")
+            if not isinstance(toggle, bool):
+                raise ValueError(f"{where}: toggle is true or false, not {json.dumps(toggle)}")
+            item_toggle = toggle
+        if toggle_seen is None:
+            toggle_seen = item_toggle
+        elif toggle_seen != item_toggle:
+            raise ValueError(f"{where}: toggle must match across every file of the same adapter")
+        if item_toggle:
+            text += f",name={TOGGLE_NAME}"
         if alias is not None:
             text += f",name={engine_name(alias)}"
         words += ["--adapter", text]
         files.append(path)
-    return words, files
+    return words, files, TOGGLE_NAME if toggle_seen else None
 
 
 def base_of_entry(i: int, entries: list[dict]) -> int:

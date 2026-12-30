@@ -200,6 +200,7 @@ class ServiceCore:
     external_sleep = False                              # only an explicit wake may take the GPU back
     kv_formats = None                                   # the engine's --kv list for this model: supported, default, experimental
     card = None                                         # the console's model-menu facts: cards, KV type, slots
+    lora_adapter = None                                 # the engine name of the entry's "toggle" adapter (None: none); a request opts in with "lora": true
     vision_card = None                                  # the card of a numbered vision sidecar, beside the engine's
     _effort_probe = None                                # (template, dialect, effort) -> (effort_tiers()'s answer, native rejects)
     boot_error = None                                   # the start-up load's failure, for the requests queued behind it
@@ -224,6 +225,8 @@ class ServiceCore:
             row["kv"] = dict(self.kv_formats)
         if self.card:
             row["basalt"] = dict(self.card)
+        if self.lora_adapter:
+            row["basalt"] = {**(row.get("basalt") or {}), "lora_runtime": True}   # the chat's LoRA toggle shows for this model
         if n_ctx:
             row["context_length"] = n_ctx       # the top-level field OpenAI-shaped clients read; an unknown context is left out
         return row

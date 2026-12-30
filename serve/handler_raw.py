@@ -14,7 +14,8 @@ from serve.config import PENALTY_WINDOW_MAX, _num, checked_sampling
 from serve.frontend import anthropic_to_messages, media_of
 from serve.api.openai import checked_n, finish_reason
 from serve.api.structured import anthropic_format, check_format
-from serve.prompt import CTX_SLACK, PromptText, primed, replace_surrogates
+from serve.prompt import ADAPTER_KEY, CTX_SLACK, PromptText, checked_lora, primed, replace_surrogates
+from serve.adapted import AdaptedService
 from serve.protocol import StreamingInput
 from serve.util.text import stop_strings
 from serve.handler_body import BodyInputStream, _checked_max_tokens
@@ -157,6 +158,9 @@ class RawRoutes:
             order = g("sampler_order")
         checked_sampling({"mirostat": g("mirostat"), "samplers_order": order,
                           "rep_pen_slope": g("rep_pen_slope")})
+        name = checked_lora(req, self.svc.model, self.svc.lora_adapter, adapted=isinstance(self.svc, AdaptedService))
+        if name:
+            s[ADAPTER_KEY] = name
         return s
 
     def _completions(self, req):

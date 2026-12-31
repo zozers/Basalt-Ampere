@@ -1,12 +1,12 @@
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-ampere-lockup-dark.png"><img src="assets/basalt-ampere-lockup-light.png" alt="Basalt-Ampere (sm_86 / sm_80)" width="520"></picture></p>
 
-**Basalt-Ampere** is the community NVIDIA Ampere (`sm_86` — RTX 3090, RTX 3080, RTX A4000/A6000, etc., and `sm_80` — A100 / A30) fork of [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) (`main`, synced through `v0.12.0-ada.1`), built on upstream [Basalt](https://github.com/jesdga95/basalt). It is a local inference engine for large language models: **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen4-35B-A3B**, **Qwen3.6-35B-A3B**, **Hy4.1-flash**, **DFly2.1**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4**, **GLM-5.3-Flash**, **Mistral 5 Nano** and **Muse Glimmer 1.5** — every model family builds cleanly under `-DCMAKE_CUDA_ARCHITECTURES=86 -DBASALT_MODELS=all` (and `-DCMAKE_CUDA_ARCHITECTURES=80` for A100/A30). It runs on an NVIDIA Ampere (`sm_86`/`sm_80`) or Ada Lovelace GPU (`sm_89`, RTX 40-series) on Linux and Windows x64, with what does not fit in VRAM (the experts of a mixture-of-experts model) in system RAM, and optionally on more GPUs. The server speaks the OpenAI and Anthropic APIs.
+**Basalt-Ampere** is the community NVIDIA Ampere (`sm_86` — RTX 3090, RTX 3080, RTX A4000/A6000, etc., and `sm_80` — A100 / A30) fork of [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) (`main`, synced through `v0.12.0-ada.2`), built on upstream [Basalt](https://github.com/jesdga95/basalt). It is a local inference engine for large language models: **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen4-35B-A3B**, **Qwen3.6-35B-A3B**, **Hy4.1-flash**, **DFly2.1**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4**, **GLM-5.3-Flash**, **Mistral 5 Nano** and **Muse Glimmer 1.5** — every model family builds cleanly under `-DCMAKE_CUDA_ARCHITECTURES=86 -DBASALT_MODELS=all` (and `-DCMAKE_CUDA_ARCHITECTURES=80` for A100/A30). It runs on an NVIDIA Ampere (`sm_86`/`sm_80`) or Ada Lovelace GPU (`sm_89`, RTX 40-series) on Linux and Windows x64, with what does not fit in VRAM (the experts of a mixture-of-experts model) in system RAM, and optionally on more GPUs. The server speaks the OpenAI and Anthropic APIs.
 
 Thanks to **Sudoeste** for suggesting publishing standalone `sm_86` as its own fork!
 
 <p align="center"><img src="docs/img/frontend-ampere.gif" alt="Basalt-Ampere v0.11.0 web UI streaming live on RTX 3090" width="760"></p>
 
-Ampere (`sm_86`) issues and benchmarks: [dunkman/Basalt-Ampere Issues](https://github.com/dunkman/Basalt-Ampere/issues) · [Ampere Benchmarks](docs/ampere-benchmarks.md) · [Sponsor Basalt-Ampere](https://github.com/sponsors/dunkman). Ada (`sm_89`) fork: [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada). Upstream project: [basaltllm.com](https://basaltllm.com) and [Discord](https://discord.gg/HMakYWw9G6).
+Ampere (`sm_86`) issues and benchmarks: [dunkman/Basalt-Ampere Issues](https://github.com/dunkman/Basalt-Ampere/issues) · [Ampere Benchmarks](https://dunkman.github.io/Basalt-Ampere/bench/) · [Sponsor Basalt-Ampere](https://github.com/sponsors/dunkman). Ada (`sm_89`) fork: [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada). Upstream project: [basaltllm.com](https://basaltllm.com) and [Discord](https://discord.gg/HMakYWw9G6).
 
 ## RTX 3090 (24 GB, `sm_86`) Benchmarks: `llama.cpp` vs. Basalt-Ampere
 
@@ -23,24 +23,24 @@ Measured standalone on a single NVIDIA RTX 3090 (24 GB) running **Qwen4-35B-A3B*
 
 - **Peak coding throughput:** `UD-IQ3_XXS` reaches **301 t/s** on coding prompts with DFlash 2 while staying 100% resident in 24 GB VRAM alongside 65K context and dynamic vision.
 
-### `v0.11.0-ampere.4` Multi-Model Benchmarks on Single RTX 3090 (24 GB, `sm_86`)
+### `v0.12.0-ampere.2` Multi-Model Benchmarks on Single RTX 3090 (24 GB, `sm_86`)
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/ampere-models-dark.png"><img src="assets/ampere-models-light.png" alt="RTX 3090 v0.11.0-ampere.4 Multi-Model Benchmarks" width="760"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/ampere-models-dark.png"><img src="assets/ampere-models-light.png" alt="RTX 3090 v0.12.0-ampere.2 Multi-Model Benchmarks" width="760"></picture></p>
 
-Standardized cold runs with `basalt-bench -p 16384 -t conv,struct,prose --seed 1 -- --kv int8` on a single RTX 3090 (400 W, driver `595.112.07`, CUDA 13.5, AVX2 host with 61 GiB RAM):
+Standardized cold runs with `basalt-bench --community` (`community-1` preset, 64K context, `--kv int8`) on a single RTX 3090 (400 W, driver `595.112.07`, CUDA 13.5, AVX2 host with 62 GiB RAM; exact JSON rows in [docs/ampere-community/runs/](docs/ampere-community/runs/) and live on the [Community Benchmark Dashboard](https://dunkman.github.io/Basalt-Ampere/bench/)):
 
-| Model / Pack | Loaded | 16K Prefill | `conv` Decode | `struct` Decode | `prose` Decode | Accept (`conv` / `struct`) |
-|---|---:|---:|---:|---:|---:|---:|
-| **Muse-Glimmer-1.5-30B `NVFP4`** *(DFlash 2, 100% VRAM)* | 16.3 GiB | **2,916 t/s** | **133 t/s** | **731 t/s** | **95 t/s** | 20.8% / 95.7% |
-| **Qwen4-35B-A3B `NVFP4`** *(DFlash 2)* | 23.2 GiB | **4,096 t/s** | **265 t/s** | **546 t/s** | **209 t/s** | 64.6% / 94.0% |
-| **Qwen4-35B-A3B `UD-IQ3_XXS`** *(DFlash 2, 100% VRAM)* | 20.2 GiB | **4,158 t/s** | **253 t/s** | **494 t/s** | **224 t/s** | 66.1% / 94.3% |
-| **Qwen4-35B-A3B `UD-Q3_K_XL`** *(DFlash 2)* | 21.9 GiB | **4,616 t/s** | **254 t/s** | **481 t/s** | **207 t/s** | 66.0% / 94.7% |
-| **Qwen4-35B-A3B `UD-Q4_K_M`** *(DFlash 2, VRAM + RAM)* | 26.3 GiB | **4,191 t/s** | **222 t/s** | **414 t/s** | **194 t/s** | 68.3% / 92.7% |
-| **Mistral 5 Nano `MXFP4`** *(MTP, 24 GB VRAM + RAM)* | 52.0 GiB | **2,451 t/s** | **111 t/s** | **321 t/s** | **124 t/s** | 50.5% / 95.5% |
+| Model / Pack | Loaded | 16K Prefill | 64K Prefill | `conv` Decode | `struct` Decode | `prose` Decode | Accept (`conv` / `struct`) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Muse-Glimmer-1.5-30B `NVFP4`** *(DFlash 2, 100% VRAM)* | 16.3 GiB | **3,213 t/s** | **2,826 t/s** | **148 t/s** | **791 t/s** | **93 t/s** | 23.1% / 95.9% |
+| **Mistral 5 Nano `MXFP4`** *(MTP, 24 GB VRAM + RAM)* | 52.0 GiB | **2,509 t/s** | **4,316 t/s** | **162 t/s** | **674 t/s** | **172 t/s** | 48.0% / 96.4% |
+| **Qwen4-35B-A3B `NVFP4`** *(DFlash 2)* | 31.4 GiB | **3,271 t/s** | **5,542 t/s** | **260 t/s** | **548 t/s** | **208 t/s** | 59.3% / 92.1% |
+| **Qwen4-35B-A3B `STQ-4.000bpw-24GB`** *(DFlash 2)* | 31.5 GiB | **3,087 t/s** | **7,450 t/s** | **230 t/s** | **448 t/s** | **182 t/s** | 61.9% / 94.0% |
+| **Qwen4-35B-A3B `UD-Q4_K_M`** *(DFlash 2, VRAM + RAM)* | 37.3 GiB | **5,511 t/s** | **6,854 t/s** | **205 t/s** | **417 t/s** | **175 t/s** | 57.4% / 91.9% |
 
-- **More Ampere (`sm_86` / `sm_80`) benchmarks:** See [docs/ampere-benchmarks.md](docs/ampere-benchmarks.md) for full run details, Mistral 5 Nano warm-decode/high-RAM numbers, and how to submit runs from 3080 / 3090 / A4000 / A6000 / A100 cards.
+- **More Ampere (`sm_86` / `sm_80`) benchmarks:** Browse all community runs (plus optional side-by-side `Basalt-Ada` 40-series and `Blackwell` 50-series comparisons) on the [Ampere Benchmarks Dashboard](https://dunkman.github.io/Basalt-Ampere/bench/), or see [docs/ampere-benchmarks.md](docs/ampere-benchmarks.md) and [docs/ampere-community.md](docs/ampere-community.md) for legacy tables and how to submit runs from 3060 / 3080 / 3090 / A4000 / A6000 / A100 cards.
 - **Ampere (`sm_86` / `sm_80`) notes & highlights:**
   - Standard GGUF-converted packs (`UD-IQ3_XXS`, `UD-Q3_K_XL`, `UD-Q4_K_M`, `Q8_0`, etc.), NVFP4 (`fp4_dense` / `moe_fp4` via per-row symmetric int8 `m16n8k32` tensor cores), official NVFP4 `hc_fp8` packs (BF16 materialisation + `e4m3::mma_scaled`), STQ-Trellis (`v8`) packs, FP8 prefill, and `mxfp8` MoE experts (including column-major `W_down` and ranged prompt passes) are all supported on Ampere.
+  - **`v0.12.0-ampere.2` highlights:** Fixes Qwen4 16K/64K prefill speed on 3–6 MiB L2 RTX 30-series cards (`+21%` GPU prefill on RTX 3090 by skipping L2 HC slicing when weights exceed L2, #182), restores Qwen4 i-quant down tail formats (`+22%` decode on `UD-IQ3_XXS`, #181 / Basalt-Ada #303), restores streamed hybrid K8V4 (`--kv k8v4 --kv-resident`, #180), fixes `Dockerfile` to pass `CUDA_ARCH=86` again (#179), ports 12 post-`v0.12.0` crash, grammar, `--loop`, and LoRA fixes from Basalt-Ada (#175), adds exact `Q6_K` two-stage rescoring (#176), Mistral 5 MTP FP8 KV rows (#167), lone-surrogate log stream fix (#162), and dashboard polish (#177).
   - **`v0.12.0-ampere.1` highlights:** Synced with upstream Basalt `v0.12.0` and `KurrynDev13/Basalt-Ada` `v0.12.0-ada.1` — adds LoRA and control-vector `--adapter` support, **Hy4.1-flash** and **DFly2.1** models (including `Q1_0` experts), `--kv-resident host/auto` for Muse Glimmer 1.5 and Mistral 5 Nano, Qwen4 tool-call grammar/parser hardening (#142), `f16_gemm` gated to `sm_89+` to restore RTX 3090 prefill speed (#143), resident NVFP4 prefill fix (#148), `< sm_89` `hc_bf16` scratch allocation & `tap_bf16` fixes for `hc_fp8` packs, and `serve/` status/dialect stability fixes.
   - **`v0.11.0-ampere.4` highlights:** Synced with `KurrynDev13/Basalt-Ada` `v0.11.0-ada.4` — per-row symmetric int8 `m16n8k32` NVFP4 MoE & dense prefill (2.6× faster 16K prefill on Muse Glimmer 1.5 NVFP4), QSA prompt union & LPTune adapter support, `f16_gemm` prefill, DeepSeek-V4.1-Flash BF16 index scoring, NVFP4 KV cache, and column-major MXFP4 + ranged rebase support in pre-`sm_89` `moe_mxfp8` (2.3× faster Mistral 5 Nano decode & +64% 16K prefill on RTX 3090), while gating `sm_89`-only FP8 flat batches cleanly.
   - **`v0.11.0-ampere.3` highlights:** Mistral 5 Nano long-prompt corruption fix (#120), sampled top-k barrier fix (#111), stale expert & peer/TP2 fixes (#88, #89, #91, #110, #115), and restored GGUF converter + MTP-block handling (#127); Muse Glimmer INT8 NVFP4 prompts (#121), shared decode-attention cache tiles (#122), and converter `write_pack` fix (#95); Qwen4/Ampere kernel speedups — register-friendly 7–8 row hyper-connection reads (#125), E2M1 byte-permute decode (#117), FP8 prompt staging (#116), MXFP4 single-pass prefill (#114), NVFP4 256-row down tiles (#92), EXL3 direct tile reads (#118), looped-window step indexing (#113), `--kv-resident` slot fixes (#90), and verifier staging caps (#109); v2 config validation for boolean values on value-taking engine flags (#130); and SLSA build provenance attestations on release archives (#128).
@@ -75,7 +75,7 @@ Either unpack a prebuilt archive (`linux-x64` / `windows-x64` for `sm_86`, or `l
 [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```sh
-cd basalt-v0.12.0-ampere.1-linux-x64
+cd basalt-v0.12.0-ampere.2-linux-x64
 uv sync                                 # .venv with the packages uv.lock pins, and a Python 3.12+ if the machine has none
 ```
 

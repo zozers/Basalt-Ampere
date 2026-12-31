@@ -5,7 +5,7 @@ import json
 import unittest
 from pathlib import Path
 
-from serve.frontend import TemplateRequestError, openai_to_messages
+from serve.frontend import Event, TemplateRequestError, openai_to_messages
 from serve.models import dialect_for
 from serve.models.museglimmer import (CALLS, CALLS_END, EOM, EOT, END_TEXT, FRAMING, IMAGE_PAD, M_EOM, M_EOT, M_MESSAGE, M_START, MARK,
                                       MESSAGE, ROLE, START, VIDEO_PAD, GlimmerParser, MuseGlimmer)
@@ -518,6 +518,17 @@ class ForcedCall(unittest.TestCase):
                     self.assertEqual(parser.message_prefix(), MESSAGE + EOM + START + ROLE)
 
 
+def merged_events(events):
+    """Consecutive text events of one kind joined."""
+    out = []
+    for e in events:
+        if out and e.call is None and out[-1].call is None and out[-1].kind == e.kind:
+            out[-1] = Event(e.kind, out[-1].text + e.text)
+        else:
+            out.append(e)
+    return out
+
+
 class RequiredMultiTool(unittest.TestCase):
     """Issue #3445: tool_choice='required' with 2+ tools enforces call_head eagerly from gprompt0 on the forced pass."""
 
@@ -606,6 +617,82 @@ class RequiredMultiTool(unittest.TestCase):
             elif kind == "done":
                 done = x
         return tok, eng.calls, events, done, GPROMPT_KEY, REQUEST_KEY
+
+    def _service(self, replies):
+        from serve.service import Service
+        tok = self.GlimmerByteTok()
+        eng = self.RecordingEngine(tok, replies)
+        d = MuseGlimmer()
+        svc = Service(eng, tok, d.template(TEMPLATE), dialect=d)
+        svc.answer_room = 0
+        return tok, eng, svc
+
+    def _answer(self, svc, ids, thinking, tools):
+        import threading
+        events = []
+        for kind, x in svc.run(ids, thinking, tools, 240, {}, threading.Event()):
+            if kind == "event":
+                events.append(x)
+        return events
+
+    def test_thinking_off_without_tools_opens_the_answer(self):
+        """Thinking off and no tool to call: the prompt ends with the header of the message to the user, so the reply is
+        the answer from its first token and holds no reasoning."""
+        msgs = [{"role": "user", "content": "hi"}]
+        for kwargs in ({"enable_thinking": False}, {"reasoning_effort": "minimal"}):
+            with self.subTest(kwargs=kwargs):
+                tok, eng, svc = self._service(["Hello." + EOT])
+                ids, thinking, _ = svc.prepare(msgs, None, {"current_date": "2026-01-02", **kwargs}, 240)
+                self.assertFalse(thinking)
+                text = tok.decode(list(ids))
+                self.assertTrue(text.endswith(START + "assistant to=user" + MESSAGE), text[-60:])
+                self.assertIn("Reasoning strength: 8.", text)
+                events = self._answer(svc, ids, thinking, None)
+                self.assertEqual([(e.kind, e.text) for e in merged_events(events)], [("content", "Hello.")])
+                self.assertTrue(tok.decode(eng.calls[0][0]).endswith(" to=user" + MESSAGE))
+                self.assertEqual(svc.encode_prompt(msgs, None, {"current_date": "2026-01-02", **kwargs}), list(ids))
+
+    def test_thinking_off_with_tools_keeps_the_choice_of_recipient(self):
+        """With tools the model still names the recipient itself (user, commentary or a tool): no opening is written."""
+        msgs = [{"role": "user", "content": "hi"}]
+        tok, eng, svc = self._service([" to=self" + MESSAGE + "hm" + EOM + START + "assistant to=user" + MESSAGE + "Hi." + EOT])
+        ids, thinking, _ = svc.prepare(msgs, self.TWO_TOOLS, {"current_date": "2026-01-02", "enable_thinking": False}, 240)
+        self.assertTrue(thinking)
+        self.assertTrue(tok.decode(list(ids)).endswith(START + "assistant"))
+        events = self._answer(svc, ids, thinking, self.TWO_TOOLS)
+        self.assertEqual([(e.kind, e.text) for e in merged_events(events)], [("reasoning", "hm"), ("content", "Hi.")])
+
+    def test_thinking_off_with_only_deferred_tools_can_still_call_one(self):
+        """Deferred tools are not in the template's list, and the reply may call them all the same: no opening."""
+        from serve.frontend import ToolsWithDeferred
+        update = {"name": "TaskUpdate", "description": "", "parameters": {"type": "object", "properties": {}}}
+        tools = ToolsWithDeferred([], [update])
+        tok, eng, svc = self._service([" to=TaskUpdate" + MESSAGE + EOT])
+        ids, thinking, _ = svc.prepare([{"role": "user", "content": "hi"}], tools,
+                                       {"current_date": "2026-01-02", "enable_thinking": False}, 240)
+        self.assertTrue(tok.decode(list(ids)).endswith(START + "assistant"))
+        self.assertIn(("call", "TaskUpdate", {}), merged(self._answer(svc, ids, thinking, tools)))
+
+    def test_thinking_off_is_a_level_of_its_own(self):
+        _, _, svc = self._service([])
+        self.assertEqual(svc.effort_tiers(), (["xhigh", "high", "medium", "low", "none"], "xhigh"))
+        svc.reasoning_effort = "none"
+        self.assertEqual(svc.effort_tiers()[1], "none")
+
+    def test_thinking_on_without_tools_writes_no_opening(self):
+        msgs = [{"role": "user", "content": "hi"}]
+        tok, eng, svc = self._service([])
+        ids, thinking, _ = svc.prepare(msgs, None, {"current_date": "2026-01-02", "reasoning_effort": "low"}, 240)
+        self.assertTrue(thinking)
+        self.assertTrue(tok.decode(list(ids)).endswith(START + "assistant"))
+
+    def test_a_prompt_without_the_opening_is_parsed_from_its_header(self):
+        """run() reads the opening only where the prompt ends with it: ids prepared another way keep the header state."""
+        tok, eng, svc = self._service([" to=user" + MESSAGE + "Hi." + EOT])
+        prompt = MuseGlimmer().template(TEMPLATE).render([{"role": "user", "content": "hi"}], add_generation_prompt=True,
+                                                         current_date="2026-01-02", reasoning_effort="low")
+        events = self._answer(svc, tok.encode(prompt, parse_special=True), False, None)
+        self.assertEqual([(e.kind, e.text) for e in merged_events(events)], [("content", "Hi.")])
 
     def test_nothink_required_multi_tool_sets_think_false_and_gprompt(self):
         call = ("get_weather" + MESSAGE + "<atem:function_calls>\n"

@@ -230,12 +230,10 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
                       host_w, staged ? &stage_pool : nullptr, (int) s.n_head_kv);
     } else if (st.kv_hybrid) {   // K8V4: K INT8 unrotated, V rotated Q4_0 (only V and the output rotate)
         basalt::kernels::fwht256_inplace_cuda(m.Vc, T * s.n_head_kv, m.cs);
-        const basalt::kernels::KvHostPools hk = basalt::kernels::kv_hybrid_k_host(st.host);
-        const basalt::kernels::KvHostPools hv = basalt::kernels::kv_hybrid_v_host(st.host);
-        const basalt::kernels::KvHostPools sk = staged ? basalt::kernels::kv_hybrid_k_host(stage_pool)
-                                                       : basalt::kernels::KvHostPools{};
-        const basalt::kernels::KvHostPools sv = staged ? basalt::kernels::kv_hybrid_v_host(stage_pool)
-                                                       : basalt::kernels::KvHostPools{};
+        const auto hk = basalt::kernels::kv_hybrid_k_host(st.host);
+        const auto hv = basalt::kernels::kv_hybrid_v_host(st.host);
+        const auto sk = basalt::kernels::kv_hybrid_k_host(stage_pool);
+        const auto sv = basalt::kernels::kv_hybrid_v_host(stage_pool);
         kv_append(m.Kc, m.Kc, T, p0, st.page_table, s.page_size, nullptr, nullptr,
                   st.k_q, st.k_q, st.k_scale, st.k_scale, m.cs, st.host.present() ? &hk : nullptr,
                   staged ? &sk : nullptr, (int) s.n_head_kv);

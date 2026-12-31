@@ -32,6 +32,8 @@ when the defaults raise the penalty with all three of `top_k`, `top_p` and `min_
 
 Also read: `max_tokens` / `max_completion_tokens` (`0` or `-1` = the rest of the context), `stop`, `reasoning_effort`,
 `enable_thinking`, `reasoning_budget_tokens` (`0` = no thinking budget). Anthropic's `thinking.budget_tokens` is the same budget.
+Muse Glimmer's template has no thinking-off switch: without tools, thinking off starts the reply as the answer; with tools it
+is the lowest effort, and the reply may still open with reasoning.
 An earlier assistant message's thinking is read from `reasoning_content`, or from `reasoning` when that is absent.
 
 llama.cpp clients also work: `POST /tokenize` (`content`, `parse_special`) and `/detokenize` (`tokens`) use the model's tokenizer, `/props` reports `chat_template_caps` for the model (tool calls, parallel calls, reasoning effort,
@@ -73,12 +75,13 @@ keep a separate conversation for each level.
 
 ## Prompt progress
 
-A streamed Chat Completions request with `return_progress: true` (llama.cpp's field) gets `prompt_progress` on the chunks sent
+A streamed Chat Completions or `/v1/responses` request with `return_progress: true` (llama.cpp's field) gets `prompt_progress`
 while the prompt is read: `{total, cache, processed, time_ms}`. `total` is the prompt's tokens, `cache` the ones taken from the
 conversation cache, `processed` the ones read so far including the cache, and `time_ms` the milliseconds spent reading. The overall
-progress is `processed / total`, the timed progress `(processed - cache) / (total - cache)`. As in llama.cpp, such a chunk has the
-delta `{"role": "assistant", "content": null}`; the last one has `processed` equal to `total`. Without the field, or when it is
-`false`, the stream is unchanged; a value that is not a boolean is a 400.
+progress is `processed / total`, the timed progress `(processed - cache) / (total - cache)`. On Chat Completions, as in llama.cpp,
+each progress chunk has the delta `{"role": "assistant", "content": null}`; on `/v1/responses`, it arrives on `response.in_progress`
+events. In both, the last one has `processed` equal to `total`. Without the field, or when it is `false`, the stream is unchanged;
+a value that is not a boolean is a 400.
 
 ## Logprobs
 

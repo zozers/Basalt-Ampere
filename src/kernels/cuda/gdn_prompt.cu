@@ -775,8 +775,9 @@ void recurrence_impl(float* state, float* history, const In* qkv, const float* c
         const int64_t prep_wave = (int64_t) 4 * n / HK;
         if (prep_wave > 0 && slice_chunks >= prep_wave)
             slice_chunks = (slice_chunks / prep_wave) * prep_wave;
-        if (slice_chunks < 8) slice_chunks = 8;
-        if (slice_chunks > kMaxSliceChunks) slice_chunks = kMaxSliceChunks;
+        // an L2 too small for 8 chunks (a 6 MiB one, say) is not worth slicing for: the largest slice is the
+        // fastest there
+        if (slice_chunks < 8 || slice_chunks > kMaxSliceChunks) slice_chunks = kMaxSliceChunks;
         const int64_t slice_step = slice_chunks * CK;
         const int stripe = pick_stripe(HV, n, sizeof(In) == 2);
         const bool tp_norm = yq && g_amax_hook != nullptr;

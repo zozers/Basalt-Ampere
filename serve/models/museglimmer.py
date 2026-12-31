@@ -648,7 +648,7 @@ class MuseGlimmer(Dialect):
     video_marker = VIDEO_PAD
     in_engine_vision = True
     vision_layers_key = "museglimmer.vision.block_count"   # the tower is stored with the text tensors (v.*)
-    none_effort = True                  # thinking off renders as low, and the model still opens its reasoning message
+    none_effort = True                  # thinking off renders as low; with tools the model still opens its reasoning message
     capped_finish = True
     cancel_capped_finish = True
     # chat_template.jinja: tools and several calls per turn, four effort levels, system messages, and every assistant
@@ -736,6 +736,12 @@ class MuseGlimmer(Dialect):
         if name is None:
             return " to="
         return " to=" + name + MESSAGE + CALLS + '\n<atem:invoke name="' + name + '">\n'
+
+    def nothink_opening(self, tools) -> str:
+        # the template has no switch that turns the reasoning off, but without tools the only recipient an answer has is
+        # user: the server writes that header, so the reply is the answer from its first token. With tools the model
+        # still has to choose between user, commentary and a tool, and the reply stays at the lowest strength
+        return "" if tools else " to=user" + MESSAGE
 
     def answer_lead_for(self, tools) -> str:
         # without tools the only answer recipient is user; with tools the model still chooses user, commentary, or a tool

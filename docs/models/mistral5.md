@@ -125,26 +125,26 @@ If the startup log shows expert homes on the main card and long prompts fall bac
   error. On Linux these reads go around the OS file cache, unless `--resident-budget-gib` leaves enough free RAM to cache
   every expert left in the file. A start with the free RAM to keep the whole file
   cached computes these experts from there instead.
-- **Prompt:** a chunk reads every expert on the card. Each layer's off-card experts are copied to staging on the card
-  two layers ahead of the products. Experts on a second card travel directly when peer access and a test copy succeed,
-  otherwise through a page-locked host buffer. When direct peer copies are active, staging uses `cudaMalloc` memory outside
-  the borrowed arena when free memory above the tier floor allows it, falling back to the borrowed arena when memory is tight.
-  The expert hidden rows reuse the mixer's projection buffer, and DeltaProduct and
-  sparse attention share scratch because only one runs in each block. The buffers and staging can borrow VRAM from
-  cached copies until decode starts. Expert homes stay in place. If even a 512-row chunk cannot fit, the engine
-  returns the borrowed memory and reads the remaining rows in smaller decode windows. This is slower and logs a warning.
-  When experts keep homes on the main card, the tier reserves room for at least an 8,192-row chunk plus the staging of
-  the experts off the card (two layers' copies ahead), as DeepSeek41 and ERNIE55 do for their homes, and
-  elastic KV growth tries to leave that room free above `--vram-reserve-mib` (less what an open prompt's buffers already
-  hold), shrinking cached copies first, and uses that room down to `--vram-reserve-mib` rather than refusing a
-  conversation when no borrowable copies remain;
-  16,384-row chunks run when more free memory is available. On a card where the reserve does not fit beside every
+- **Prompt:** a chunk reads every expert on the card. Each layer's off-card experts are copied to staging on the card two
+  layers ahead of the products. Experts on a second card travel directly when peer access and a test copy succeed, otherwise
+  through a page-locked host buffer. With GGUF experts below sm_89, one peer without direct copies computes its experts, and
+  part of the pinned RAM experts, itself while the main card runs the mixer and the shared MLP; it keeps 384 MiB free. When
+  direct peer copies are active, staging uses `cudaMalloc` memory outside the borrowed arena when free memory above the tier
+  floor allows it, falling back to the borrowed arena when memory is tight. The expert hidden rows reuse the mixer's
+  projection buffer, and DeltaProduct and sparse attention share scratch because only one runs in each block. The buffers and
+  staging can borrow VRAM from cached copies until decode starts. Expert homes stay in place. If even a 512-row chunk cannot
+  fit, the engine returns the borrowed memory and reads the remaining rows in smaller decode windows. This is slower and logs
+  a warning. When experts keep homes on the main card, the tier reserves room for at least an 8,192-row chunk plus the staging
+  of the experts off the card (two layers' copies ahead), as DeepSeek41 and ERNIE55 do for their homes, and elastic KV growth
+  tries to leave that room free above `--vram-reserve-mib` (less what an open prompt's buffers already hold), shrinking cached
+  copies first, and uses that room down to `--vram-reserve-mib` rather than refusing a conversation when no borrowable copies
+  remain; 16,384-row chunks run when more free memory is available. On a card where the reserve does not fit beside every
   expert, fewer experts keep VRAM homes and the rest move to RAM or the file tier; `--expert-cache` still caps the homes
-  exactly. A card holding only copies keeps no such room: a prompt borrows the copies.
-  For text-only loads with one GPU and one running slot, if even two layers of staging cannot fit after loading the weights,
-  the planner skips the prompt reserve and can keep expert homes for decode. Prompts then use decode windows.
-  The context budget and VRAM floor still apply. With `--vision dynamic`, the planner keeps the staging reserve
-  because the image encoder can borrow VRAM from expert copies but cannot borrow it from fixed homes.
+  exactly. A card holding only copies keeps no such room: a prompt borrows the copies. For text-only loads with one GPU and
+  one running slot, if even two layers of staging cannot fit after loading the weights, the planner skips the prompt reserve
+  and can keep expert homes for decode. Prompts then use decode windows. The context budget and VRAM floor still apply. With
+  `--vision dynamic`, the planner keeps the staging reserve because the image encoder can borrow VRAM from expert copies but
+  cannot borrow it from fixed homes.
 - **Repeated documents** can use one extra checkpoint in a single text session with room for at least four checkpoints
   (`--prompt-cache` at least 4) and `--prompt-cache-root` from 1 to 256. On the first read of a single user turn, the
   server saves the prefix through the newline before a final line of 4 to 64 tokens that contains `?` or starts

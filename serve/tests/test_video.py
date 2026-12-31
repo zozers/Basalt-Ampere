@@ -388,6 +388,19 @@ class Count(unittest.TestCase):
                                                          svc.dialect.forced_opening)[1]
         self.assertEqual(counts["forced"] - counts["auto"], len(tok.encode(opening, parse_special=True)))
 
+    def test_count_holds_the_opening_a_dialect_writes_with_thinking_off(self):
+        class Opens(Qwen4):
+            def nothink_opening(self, tools):
+                return "" if tools else "answer:"
+
+        _, svc = service(CountVision(), Opens())
+        msgs = user({"type": "text", "text": "watch "}, VIDEO)
+        for thinking in (False, True):
+            with contextlib.redirect_stdout(io.StringIO()), self.subTest(thinking=thinking):
+                ids, _, _ = svc.prepare(msgs, None, {"enable_thinking": thinking})
+                count = svc.count_media_tokens(msgs, None, {"enable_thinking": thinking}, None, None, media_of(msgs))
+                self.assertEqual(count, len(ids))
+
 
 FAKE = r'''
 import sys

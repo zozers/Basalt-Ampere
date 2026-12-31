@@ -13,6 +13,7 @@
 #include "basalt/models/deepseek41/prefill_attn.hpp"
 #include "basalt/models/deepseek41/prefill_index.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
+#include "basalt/prefill/dense_i8.hpp"
 #include "models/deepseek41/attn_dense.hpp"
 #include "models/deepseek41/layer_ops.hpp"
 #include "models/deepseek41/model.hpp"
@@ -20,6 +21,10 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <atomic>
+#include <mutex>
+#include <vector>
 
 namespace basalt::models::deepseek41 {
 namespace {
@@ -236,8 +241,27 @@ private:
         bounds_ = f.dev + (size_t) kAttnGroups * S;
     }
 
-    // y[S][rows] = x . W^T for one dense matrix (x already quantized for its type)
-    void gemm(const DevTensor* w, int rows, int cols, const void* xq, int S, float* dst, void* stream) {
+    // y[S][rows] = x . W^T for one dense matrix (x already quantized for its type). With groups > 1 the matrix is
+    // block-diagonal: group g takes rows [g * S, (g + 1) * S) of xq and scatters its rows through ids.
+    // BASALT_DENSE_I8=1, a Q8_0 weight of a kernel shape (K % 256, N % 128) and a card whose opt-in shared memory
+    // holds the tile: the int8 tensor-core path instead, reading the Q8_0 blocks in place, bit-identical with MMQ.
+    // Other shapes and cards stay on MMQ.
+    void gemm(const DevTensor* w, int rows, int cols, const void* xq, int S, float* dst, void* stream,
+              int groups = 1, const int32_t* ids = nullptr, const int32_t* bounds = nullptr) {
+        namespace di8 = basalt::prefill::dense_i8;
+        if (di8::active() && di8::supported(w->type)) {
+            // usable() cuts shapes and cards that cannot hold the tile before any launch; a false gemm is a
+            // failed launch: the product falls through to MMQ, whose rows are then the window's
+            if (di8::usable(w->type, rows, cols, groups) &&
+                di8::gemm(w->ptr, rows, cols, groups, dst, xq, S, (int64_t) rows * (groups > 1 ? groups : 1), stream))
+                return;
+            static std::atomic<bool> warned {false};   // once per process: the next pack gets a hint by name
+            if (!warned.exchange(true, std::memory_order_relaxed))
+                basalt::log::warn("basalt deepseek41",
+                                  "BASALT_DENSE_I8: a Q8_0 dense weight of shape %dx%d (groups %d) is outside the "
+                                  "int8 kernel shapes or its shared memory (K %% 256 == 0, N %% 128 == 0) - it stays on MMQ",
+                                  cols, rows, groups);
+        }
         namespace mmq = basalt::prefill::mmq;
         mmq::Product p;
         p.w = w->ptr;
@@ -245,11 +269,11 @@ private:
         p.w_rows = rows;
         p.w_cols = cols;
         p.expert_bytes = mmq::matrix_bytes(w->type, rows, cols);
-        p.n = 1;
+        p.n = groups;
         p.xq = xq;
-        p.bounds = bounds_;
-        p.ids = ident_;
-        p.total_rows = S;
+        p.bounds = bounds ? bounds : bounds_;
+        p.ids = ids ? ids : ident_;
+        p.total_rows = (int64_t) groups * S;
         p.max_rows = S;
         p.dst = dst;
         p.ld_dst = rows;
@@ -288,21 +312,7 @@ private:
         }
         // wo_a is block-diagonal: group g multiplies column g of every token's [8][4096] attention row
         mmq::quantize(attn_, wo_ids_, xq_, oa->type, kAttnGroupIn, kAttnGroupIn, (int64_t) kAttnGroups * S, stream);
-        mmq::Product p;
-        p.w = oa->ptr;
-        p.type = oa->type;
-        p.w_rows = kAttnOutRank;
-        p.w_cols = kAttnGroupIn;
-        p.expert_bytes = mmq::matrix_bytes(oa->type, kAttnOutRank, kAttnGroupIn);
-        p.n = kAttnGroups;
-        p.xq = xq_;
-        p.bounds = bounds_ + 2;
-        p.ids = wo_ids_;
-        p.total_rows = (int64_t) kAttnGroups * S;
-        p.max_rows = S;
-        p.dst = oa_;
-        p.ld_dst = kAttnOutRank;
-        ctx_.run(p, stream);
+        gemm(oa, kAttnOutRank, kAttnGroupIn, xq_, S, oa_, stream, kAttnGroups, wo_ids_, bounds_ + 2);
         mmq::quantize(oa_, nullptr, xq_, ob->type, kAttnGroups * kAttnOutRank, kAttnGroups * kAttnOutRank, S, stream);
         gemm(ob, kAttnEmbd, kAttnGroups * kAttnOutRank, xq_, S, out, stream);
         adapt(il, {{At::Out, out}}, oa_, S, stream);

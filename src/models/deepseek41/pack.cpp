@@ -160,8 +160,8 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
                 } else if (suf == "attn_compressor_kv.weight" || suf == "attn_compressor_gate.weight" ||
                            suf == "indexer.attn_k.weight" || suf == "indexer.attn_q_b.weight" ||
                            suf == "indexer.proj.weight") {
-                    ok = type == 30;
-                    want = "BF16 (type 30)";
+                    ok = type == 30 || type == 8;   // the loader dequantizes Q8_0 to BF16 as it loads
+                    want = "BF16 (type 30) or Q8_0 (type 8)";
                 }
             }
         }

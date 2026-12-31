@@ -65,6 +65,14 @@ void relu2_q8_1(const float* x, float* y, void* yq, int64_t n, float cap, void* 
 /// out[r] = rms(sum_j w[r][j] e[r * k + j]) * norm (j in slot order): the routed experts' latent sum through its norm.
 void latent_combine(const float* e, const float* w, int rows, int k, int width, const float* norm, float eps, float* out,
                     void* stream);
+/// A prompt pass's choices ids [n] split by map [n_expert] (1: another card computes the expert): mine keeps the
+/// others and -1 there, theirs keeps those and -1 elsewhere.
+void prompt_split(const int32_t* ids, int n, const uint8_t* map, int32_t* mine, int32_t* theirs, void* stream);
+/// part[r] = sum_j rw[r][j] e[r * k + j] (j in slot order) over the row's slots with an id (k at most 16).
+void prompt_partial(const float* e, const int32_t* ids, const float* rw, int rows, int k, int width, float* part,
+                    void* stream);
+/// own[r] = rms(own[r] + part[r]) * norm: latent_combine of two cards' partial rows.
+void prompt_join(float* own, const float* part, int rows, int width, const float* norm, float eps, void* stream);
 /// Split the prompt router input in one pass. The first n values are hi = bf16(x),
 /// the next n are bf16(x - hi) for the correction product.
 void bf16_split(const float* x, uint16_t* out, int64_t n, void* stream);

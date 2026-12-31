@@ -84,11 +84,23 @@ uint64_t layer_cache_bytes(const Geometry& g, int il, int64_t positions, CacheFo
 // The drafter's MXFP4 tensor type (its block geometry: dspark_kernels.hpp).
 constexpr int kMxfp4 = 39;
 
+// The compressor and indexer kernels read these projections as BF16 (pack.cpp lets them arrive as BF16 or Q8_0,
+// which the loader dequantizes to BF16 as it loads).
+bool bf16_kernel_tensor(const std::string& name) {
+    for (const char* suffix : {".attn_compressor_kv.weight", ".attn_compressor_gate.weight",
+                               ".indexer.attn_k.weight", ".indexer.attn_q_b.weight", ".indexer.proj.weight"}) {
+        const size_t n = std::strlen(suffix);
+        if (name.size() >= n && name.compare(name.size() - n, n, suffix) == 0) return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 uint64_t tensor_dev_bytes(const std::string& name, const TensorRef& t, bool exact_bf16_router) {
     if (name == "token_embd.weight" || name == "per_layer_token_embd.weight") return 0;
     if (t.type == 0 && exact_bf16_router && is_router_weight(name)) return t.bytes / 2;
+    if (bf16_kernel_tensor(name) && t.type == 8) return core::conv_out_bytes(core::Conv::Q8_0ToBf16, t.bytes);
     return t.bytes;
 }
 
@@ -156,6 +168,22 @@ bool DsModel::load(core::LoadPlan& plan, bool ple_ram, std::string& err) {
             d.type = 30;
             d.bytes = t.bytes / 2;
         }
+        // a Q8_0 compressor/indexer projection is dequantized to BF16 as it loads (pack.cpp allows both types)
+        const bool dequant_q8 = !narrow_router && bf16_kernel_tensor(name) && t.type == 8;
+        if (dequant_q8) {
+            // Q8_0 is 34 bytes per 32 values: the payload must cover the whole declared matrix, not merely
+            // end on a block boundary (a tensor one block short would leave the BF16 buffer short).
+            uint64_t numel = 1;
+            for (uint64_t d : t.shape) numel *= d;
+            if (numel % 32 != 0 || t.bytes != numel / 32 * 34) {
+                err = "incomplete Q8_0 blocks in " + name;
+                return false;
+            }
+        }
+        if (dequant_q8) {
+            d.type = 30;
+            d.bytes = core::conv_out_bytes(core::Conv::Q8_0ToBf16, t.bytes);
+        }
         // the card of a split runs the tensor's layer (the global tensors and the head ride with the head card)
         const int tl = model::pack_json::tensor_layer(name);
         d.device = card_device(tl >= 0 ? card_of(tl) : head_card());
@@ -170,7 +198,7 @@ bool DsModel::load(core::LoadPlan& plan, bool ple_ram, std::string& err) {
         it.bytes = t.bytes;
         it.dev = d.ptr;
         it.device = d.device;
-        it.conv = narrow_router ? core::Conv::Bf16High : core::Conv::Copy;
+        it.conv = narrow_router ? core::Conv::Bf16High : dequant_q8 ? core::Conv::Q8_0ToBf16 : core::Conv::Copy;
         plan.add(it);
         total += d.bytes;
         dev_.emplace(name, std::move(d));

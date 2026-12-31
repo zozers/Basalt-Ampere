@@ -57,6 +57,7 @@ __device__ __forceinline__ uint32_t e2m1_pair(float lo, float hi) {
         : "=h"(c) : "f"(lo), "f"(hi));   // the first source is the high nibble
     return (uint32_t) (c & 0xff);
 #else
+    // Match cvt.rn.satfinite, including the sign of values rounded to zero.
     return basalt::kernels::kv4_e2m1_code(lo) | (basalt::kernels::kv4_e2m1_code(hi) << 4);
 #endif
 }
@@ -167,7 +168,8 @@ __global__ void quantize_kernel(const In* __restrict__ x, uint8_t* __restrict__ 
         uint32_t w[2] = {0, 0};
 #pragma unroll
         for (int j = 0; j < 8; ++j) {
-            w[j >> 2] |= e2m1_pair(v[2 * j] * inv, v[2 * j + 1] * inv) << (8 * (j & 3));
+            const uint32_t c = e2m1_pair(v[2 * j] * inv, v[2 * j + 1] * inv);
+            w[j >> 2] |= c << (8 * (j & 3));
         }
         *reinterpret_cast<uint2*>(codes + r * (cols / 2) + 8 * b) = make_uint2(w[0], w[1]);
         srow[(tile_base + b / 16) * kScaleTileBytes + (b & 15)] = (uint8_t) sb;

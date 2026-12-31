@@ -4,6 +4,8 @@
 // exact in fp16, so decoding to fp16 rounds nothing. The format's layout is kernels.hpp's kv_cell_bytes. Device inlines.
 #pragma once
 
+#include "basalt/kernels/e4m3.cuh"
+
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
 
@@ -39,7 +41,7 @@ __device__ __forceinline__ uint32_t kv4_code(float v) {
 
 /// Eight channels from four code bytes (channel 2i in byte i's low nibble) and their group's scale byte, as four fp16 pairs.
 __device__ __forceinline__ uint4 kv4_decode8(uint32_t codes, uint32_t scale_code) {
-    const unsigned short sh = __nv_cvt_fp8_to_halfraw((__nv_fp8_storage_t) scale_code, __NV_E4M3).x;
+    const unsigned short sh = __half_as_ushort(__low2half(kernels::e4m3x2_f16x2(scale_code)));
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
     const unsigned sc2 = (unsigned) sh | ((unsigned) sh << 16);
     uint4 out;

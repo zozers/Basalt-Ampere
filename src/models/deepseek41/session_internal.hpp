@@ -84,12 +84,20 @@ struct WindowRows {
     std::vector<void*> eq8;
     // host, on the first card's: the drafter's feature rows on their way to it
     float *h_feat = nullptr, *h_dfeat = nullptr;
+    // BASALT_DECODE_GRAPH (M1): the batch windows' head graphs, one vector of per-layer execs per composition key.
+    // The key is what a capture bakes: the segment sessions (their rings and compressor state), each one's rows,
+    // the total rows and the lossy routing; the layer stands in the vector's index. A slot holding (void*)-1 marks
+    // a key whose capture failed once: that layer runs as launched.
+    std::vector<std::pair<std::vector<uint64_t>, std::vector<cudaGraphExec_t>>> batch_g;
     // The split hand-off's two slots, on the first card's: device memory where the head card reads it directly, else
     // pinned. They alternate so a window's stage 1 still reads its rows while the next window's stage 0 writes its own.
     float *hand_x[2] = {nullptr, nullptr}, *hand_coef[2] = {nullptr, nullptr};
     int hand_next = 0;
     ~WindowRows() {
         core::OnDevice here(dev);
+        for (auto& e : batch_g)
+            for (cudaGraphExec_t g : e.second)
+                if (g && g != (cudaGraphExec_t)(intptr_t)-1) cudaGraphExecDestroy(g);
         for (void* p : dev_allocs) cudaFree(p);
         for (void* p : host_allocs) cudaFreeHost(p);
     }
@@ -231,7 +239,7 @@ public:
     // While no other slot is decoding, keep the wider kHomeChunk grid (8192) so solo reads on slots >= 1 do not stream
     // RAM experts twice as often while still honouring BYIELD boundaries.
     int prefill_window_rows() const override { return prefillp::kGridChunk; }
-    int prefill_alone_rows() const override { return prefillp::kHomeChunk; }
+    int prefill_alone_rows() const override { return prefillp::kMaxChunk; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
 
     // ---- batch windows (docs/architecture/batching.md): several sessions' windows in one pass through the weights, on this
@@ -357,6 +365,76 @@ private:
 
     int graph_row(int T) const { return T - 1; }
     bool run_head(int il, int64_t pos, int32_t token, bool with_prev_tail, int T = 1);
+
+    // ---- BASALT_DECODE_GRAPH (M1): the batch window's per-layer head captured per composition.
+    // The batch head binds each segment session's rings, compressor and indexer state (attention_rows reads them as
+    // kernel arguments), so a capture is valid only for one exact set of sessions and their row layout. The key is
+    // that set; a new set captures anew (capture-once, never update - the dspark pattern). `slot` is the exec for one
+    // layer of one composition; the caller keeps it in a WindowRows' batch_g. A slot holding batch_graphless() marks a
+    // body that failed to capture and stays eager. `body` must be capturable (no window_sync timers, no cudaMalloc).
+    static cudaGraphExec_t batch_graphless() { return (cudaGraphExec_t) (intptr_t) -1; }   // NOLINT: the sentinel slot
+    static bool decode_graph_on();   // the BASALT_DECODE_GRAPH gate, read once (default off: =1 turns it on)
+    // Looks up (or reserves) the exec slot for `key`/layer `il` in `rows`'s batch_g and replays it, capturing `body`
+    // the first time. On a capture failure the slot turns batch_graphless() and `body` runs eager for this window.
+    template <class F>
+    bool run_batch_graph(WindowRows& rows, const std::vector<uint64_t>& key, int il, F&& body) {
+        cudaGraphExec_t* slot = nullptr;
+        for (auto& e : rows.batch_g)
+            if (e.first == key) {
+                slot = &e.second[(size_t) il];
+                break;
+            }
+        if (!slot) {
+            if (rows.batch_g.size() >= 4096) return body();   // a runaway key set: stay eager rather than grow
+            rows.batch_g.push_back({key, std::vector<cudaGraphExec_t>((size_t) g_.n_layers, nullptr)});
+            slot = &rows.batch_g.back().second[(size_t) il];
+        }
+        if (*slot == batch_graphless()) return body();
+        if (*slot) {
+            static bool replayed = false;
+            if (!replayed) {
+                replayed = true;
+                basalt::log::info("basalt batch", "batch head graph replay: the first captured head replays (BASALT_DECODE_GRAPH=0 runs eager)");
+            }
+            DS_CUDA(core::window_sync::timed_graph_launch(*slot, stream_));
+            return true;
+        }
+        if (cudaStreamBeginCapture(stream_, cudaStreamCaptureModeRelaxed) != cudaSuccess) {
+            *slot = batch_graphless();
+            return body();
+        }
+        const bool ok = body();
+        cudaGraph_t g = nullptr;
+        const cudaError_t ce = cudaStreamEndCapture(stream_, &g);
+        if (!ok) {   // the body failed as launched too: the window fails as an eager one would
+            if (g) cudaGraphDestroy(g);
+            *slot = batch_graphless();
+            return false;
+        }
+        cudaGraphExec_t exec = nullptr;
+        if (ce == cudaSuccess)
+            cudaGraphInstantiateWithFlags(&exec, g, 0);   // flag 0: node priorities flip ties (#4044)
+        if (g) cudaGraphDestroy(g);
+        if (ce != cudaSuccess || !exec) {
+            // the capture found something it cannot freeze (or instantiate found no room): nothing captured ran,
+            // so the eager pass below is the window's; the composition keeps running without a graph
+            if (exec) cudaGraphExecDestroy(exec);
+            (void) cudaGetLastError();
+            *slot = batch_graphless();
+            static bool warned = false;
+            if (!warned) {
+                warned = true;
+                basalt::log::warn("basalt batch", "a batch head graph failed to capture (layer %d): it runs as launched", il);
+            }
+            return body();
+        }
+        *slot = exec;
+        static std::atomic<unsigned> captured{0};
+        if (++captured == 1)
+            basalt::log::info("basalt batch", "batch head graphs on: the first layer head captured (BASALT_DECODE_GRAPH=0 runs eager)");
+        DS_CUDA(core::window_sync::timed_graph_launch(*slot, stream_));
+        return true;
+    }
     bool run_tail(int il, int64_t pos, int T = 1) {
         return run_graph(tail_g_[((adapter_ >= 0 ? kMaxWindow : 0) + (size_t) graph_row(T)) * g_.n_layers + il], [&]() { return enqueue_tail(il, pos, stream_, T); });
     }

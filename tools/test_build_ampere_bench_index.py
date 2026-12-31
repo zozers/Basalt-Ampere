@@ -3,8 +3,10 @@
 import json
 import os
 import sys
+import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
 if TOOLS_DIR not in sys.path:
@@ -106,6 +108,140 @@ class BuildAmpereBenchIndexTest(unittest.TestCase):
             problems, index = build_ampere_bench_index.build_index(td)
             self.assertTrue(problems)
             self.assertIsNone(index)
+
+    def test_blackwell_reference_filters_and_deduplicates(self):
+        with tempfile.TemporaryDirectory() as td:
+            amp = os.path.join(td, "amp")
+            up = os.path.join(td, "up")
+            write_community_dir(amp, [make_row(submitter="alice", model="Qwen4-35B-A3B", gpu_name="RTX 3090")])
+
+            bw_old = make_row(submitter="u1", model="Qwen4-35B-A3B", gpu_name="RTX 5090", vram=32, power=575)
+            bw_old["engine_version"] = "0.10.0"
+            bw_v11 = make_row(submitter="u2", model="Qwen4-35B-A3B", gpu_name="RTX 5090", vram=32, power=575)
+            bw_v11["engine_version"] = "0.11.0"
+            bw_v11["decode_conv_tps"] = 420.0
+            bw_v12 = make_row(submitter="u3", model="Qwen4-35B-A3B", gpu_name="RTX 5090", vram=32, power=575)
+            bw_v12["engine_version"] = "0.12.0"
+            bw_v12["decode_conv_tps"] = 450.0
+            other_model = make_row(submitter="u4", model="Inkling-2-Mini", gpu_name="RTX 5090", vram=32, power=575)
+            other_model["engine_version"] = "0.12.0"
+            non_bw = make_row(submitter="u5", model="Qwen4-35B-A3B", gpu_name="RTX 3090", vram=24, power=350)
+            non_bw["engine_version"] = "0.12.0"
+            write_community_dir(up, [bw_old, bw_v11, bw_v12, other_model, non_bw])
+
+            problems, index = build_ampere_bench_index.build_blackwell_reference_index(up, amp)
+            self.assertEqual(problems, [])
+            self.assertEqual(len(index["runs"]), 1)
+            self.assertEqual(index["runs"][0]["submitter"], "u3")
+            self.assertEqual(index["runs"][0]["engine_version"], "0.12.0")
+
+
+SHA_A = "f87b2c9bad" + "0" * 30   # tagged commit of an annotated tag
+SHA_B = "f81bbd5e3f" + "1" * 30   # tagged commit of a lightweight tag
+SHA_C = "f87b2c9bad" + "2" * 30   # shares SHA_A's first 10 characters
+LS_REMOTE = "\n".join([
+    "2b9f7302c5" + "3" * 30 + "\trefs/tags/v0.12.0-ampere.2",
+    SHA_A + "\trefs/tags/v0.12.0-ampere.2^{}",
+    SHA_B + "\trefs/tags/v0.11.0-ampere.4",
+    "aaaaaaaaaa" + "4" * 30 + "\trefs/tags/nightly",
+    "not a line",
+    "",
+])
+
+
+class ReleaseTagsTest(unittest.TestCase):
+    def test_parse_ls_remote_peels_annotated_tags_and_skips_non_releases(self):
+        tags = build_ampere_bench_index.parse_ls_remote(LS_REMOTE)
+        self.assertEqual(tags, {SHA_A: ["v0.12.0-ampere.2"], SHA_B: ["v0.11.0-ampere.4"]})
+
+    def test_parse_ls_remote_takes_sha256_and_crlf(self):
+        sha = "ab" * 32
+        tags = build_ampere_bench_index.parse_ls_remote(sha + "\trefs/tags/v1.0.0\r\n")
+        self.assertEqual(tags, {sha: ["v1.0.0"]})
+        self.assertEqual(build_ampere_bench_index.release_of(sha[:10], tags), "v1.0.0")
+
+    def test_release_of_matches_short_and_full_shas(self):
+        tags = build_ampere_bench_index.parse_ls_remote(LS_REMOTE)
+        self.assertEqual(build_ampere_bench_index.release_of("f87b2c9bad", tags), "v0.12.0-ampere.2")
+        self.assertEqual(build_ampere_bench_index.release_of(" F81BBD5E3F ", tags), "v0.11.0-ampere.4")
+        self.assertEqual(build_ampere_bench_index.release_of(SHA_B, tags), "v0.11.0-ampere.4")
+
+    def test_release_of_refuses_unknown_short_bad_and_ambiguous(self):
+        tags = build_ampere_bench_index.parse_ls_remote(LS_REMOTE)
+        for commit in ("8ca7e09169", "f87b2c", "", None, "zzzzzzzzzz", "f87b2c9bad-dirty"):
+            self.assertIsNone(build_ampere_bench_index.release_of(commit, tags), commit)
+        self.assertIsNone(build_ampere_bench_index.release_of("f87b2c9bad", {}))
+        both = dict(tags, **{SHA_C: ["v9.9.9"]})
+        self.assertIsNone(build_ampere_bench_index.release_of("f87b2c9bad", both))
+        self.assertEqual(build_ampere_bench_index.release_of(SHA_C, both), "v9.9.9")
+
+    def test_release_of_picks_the_newest_tag_on_one_commit(self):
+        tags = {SHA_A: ["v0.12.0-ampere.9", "v0.12.0-ampere.10", "v0.12.0-ampere.2"]}
+        self.assertEqual(build_ampere_bench_index.release_of("f87b2c9bad", tags), "v0.12.0-ampere.10")
+
+    def test_build_index_adds_release_and_marks_the_index(self):
+        with tempfile.TemporaryDirectory() as td:
+            tagged = make_row(submitter="alice")
+            tagged["commit"] = "f87b2c9bad"
+            untagged = make_row(submitter="bob")
+            untagged["commit"] = "8ca7e09169"
+            write_community_dir(td, [tagged, untagged])
+            tags = build_ampere_bench_index.parse_ls_remote(LS_REMOTE)
+            problems, index = build_ampere_bench_index.build_index(td, tags)
+            self.assertEqual(problems, [])
+            self.assertIs(index["release_tags"], True)
+            by = {e["submitter"]: e for e in index["runs"]}
+            self.assertEqual(by["alice"]["release"], "v0.12.0-ampere.2")
+            self.assertNotIn("release", by["bob"])
+            problems, plain = build_ampere_bench_index.build_index(td)
+            self.assertNotIn("release_tags", plain)
+            self.assertFalse(any("release" in e for e in plain["runs"]))
+
+    def test_main_builds_without_names_when_git_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            write_community_dir(td, [make_row()])
+            out_path = os.path.join(td, "index.json")
+            err = subprocess.CalledProcessError(128, ["git"])
+            with mock.patch.object(build_ampere_bench_index.subprocess, "run", side_effect=err), \
+                    mock.patch("sys.stderr"):
+                rc = build_ampere_bench_index.main(["--dir", td, "--out", out_path, "--release-tags", "origin"])
+            self.assertEqual(rc, 0)
+            data = json.loads(check_benchmarks.read_text(out_path))
+            self.assertNotIn("release_tags", data)
+
+    def test_main_uses_ls_remote_output(self):
+        with tempfile.TemporaryDirectory() as td:
+            row = make_row()
+            row["commit"] = "f81bbd5e3f"
+            write_community_dir(td, [row])
+            out_path = os.path.join(td, "index.json")
+            done = subprocess.CompletedProcess(["git"], 0, stdout=LS_REMOTE, stderr="")
+            with mock.patch.object(build_ampere_bench_index.subprocess, "run", return_value=done) as run:
+                rc = build_ampere_bench_index.main(["--dir", td, "--out", out_path, "--release-tags", "origin"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(run.call_args[0][0], ["git", "ls-remote", "--tags", "origin"])
+            data = json.loads(check_benchmarks.read_text(out_path))
+            self.assertIs(data["release_tags"], True)
+            self.assertEqual(data["runs"][0]["release"], "v0.11.0-ampere.4")
+
+    def test_check_repair_command_keeps_release_tags(self):
+        with tempfile.TemporaryDirectory() as td:
+            row = make_row()
+            row["commit"] = "f81bbd5e3f"
+            write_community_dir(td, [row])
+            out_path = os.path.join(td, "index.json")
+            self.assertEqual(build_ampere_bench_index.main(["--dir", td, "--out", out_path]), 0)  # built without tags
+            done = subprocess.CompletedProcess(["git"], 0, stdout=LS_REMOTE, stderr="")
+            with mock.patch.object(build_ampere_bench_index.subprocess, "run", return_value=done), \
+                    mock.patch("builtins.print") as out:
+                rc = build_ampere_bench_index.main(["--dir", td, "--out", out_path, "--release-tags", "origin", "--check"])
+            self.assertEqual(rc, 1)
+            self.assertIn(f"--dir {td} --release-tags origin --out {out_path}", out.call_args[0][0])
+
+    def test_release_tags_refused_with_reference_blackwell(self):
+        with mock.patch("sys.stderr"):
+            rc = build_ampere_bench_index.main(["--reference-blackwell", "x", "--release-tags", "origin", "--dry-run"])
+        self.assertEqual(rc, 2)
 
 
 if __name__ == "__main__":

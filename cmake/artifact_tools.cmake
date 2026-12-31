@@ -99,6 +99,9 @@ if(BUILD_TESTING)
   target_include_directories(prefill_plan_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
   basalt_embed_manifest(prefill_plan_test)
   basalt_cpu_test(NAME prefill_plan_test COMMAND prefill_plan_test)
+  # limit() reads BASALT_R1_SPEC once: the enabled staging contract needs its own process
+  basalt_cpu_test(NAME prefill_plan_test_spec COMMAND prefill_plan_test)
+  set_tests_properties(prefill_plan_test_spec PROPERTIES ENVIRONMENT "BASALT_R1_SPEC=1")
   # Q6_K two-stage verify-head dispatch guards and lazy exact-recompute state (no GPU)
   add_executable(ds41_vhead_policy_test src/models/deepseek41/vhead_policy_test.cpp)
   target_include_directories(ds41_vhead_policy_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -127,7 +130,7 @@ if(BUILD_TESTING)
     set_property(TEST model_layering APPEND PROPERTY LABELS cpu)
     # no load before a programmatic dependent's grid dependency wait reads more than the audited data: the shared
     # and Qwen4 kernels' SASS against tools/pdl_order.allow (no GPU)
-    if(BASALT_MODEL_QWEN4EXP AND BASALT_CUDA_CC GREATER_EQUAL 90)
+    if(BASALT_MODEL_QWEN4EXP AND BASALT_CUDA_CC GREATER_EQUAL 90)   # no programmatic dependents below
       add_test(NAME pdl_order COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_pdl_order.py
                --cuobjdump ${CUDAToolkit_BIN_DIR}/cuobjdump
                $<TARGET_OBJECTS:kernels> $<TARGET_OBJECTS:kernels_tile> $<TARGET_OBJECTS:model_qwen4exp_kernels>

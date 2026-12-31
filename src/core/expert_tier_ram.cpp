@@ -7,6 +7,7 @@
 
 #include "basalt/core/device.hpp"
 #include "basalt/core/loader.hpp"
+#include "basalt/core/on_device.hpp"
 #include "basalt/core/pinned.hpp"
 #include "basalt/core/region_copy.hpp"
 #include "basalt/core/vmm.hpp"
@@ -436,7 +437,9 @@ bool ExpertTier::attach(std::string& err) {
 bool ExpertTier::init_sparse_down(std::string& err, bool permute) {
     namespace kc = kernels::cpu;
     if (!s_.sparse_down || !(kc::cpu_avx512_novbmi_ok() || kc::cpu_avx2_ok()) || n_layers_ <= 0) return true;
-    if (homes_.file > 0 || !peers_.empty() || any_per_expert() || homes_.main + cover_ != n_expert_) return true;
+    if (homes_.file > 0 || any_per_expert() || split_.on() || peer_compact_ ||
+        homes_.main + homes_.ram + homes_.peer != n_expert_)
+        return true;
     if (!kc::mxfp4_sparse_down_fits(s_.n_embd, s_.n_ff)) return true;
     const size_t down_bytes = (size_t) s_.n_embd * (size_t) (s_.n_ff / 32) * 17u;
     std::vector<int> eligible;
@@ -451,8 +454,35 @@ bool ExpertTier::init_sparse_down(std::string& err, bool permute) {
     }
     if (eligible.empty()) return true;
     const auto t0 = std::chrono::steady_clock::now();
-    if (permute && homes_.main > 0) {
-        std::vector<uint8_t*> dev_downs;
+    // Every card that holds homes must be able to spare its scratch first: nothing is permuted until the scratch is
+    // secured on all of them, so a refusal leaves every layout as it was.
+    const bool permute_peers = permute && homes_.peer > 0 && !peers_.empty();
+    const bool permute_main = permute && homes_.main > 0;
+    std::vector<uint8_t*> scratch(permute_peers ? peers_.size() : 0, nullptr);
+    std::vector<uint8_t*> dev_downs;
+    uint8_t* vram_scratch = nullptr;
+    size_t scratch_bytes = 0;
+    if (permute_peers) {
+        bool room = true;
+        for (size_t c = 0; c < peers_.size() && room; ++c) {
+            core::OnDevice on(peers_[c]->device());
+            if (!on.ok() || cudaMalloc(&scratch[c], down_bytes) != cudaSuccess) {
+                (void) cudaGetLastError();
+                scratch[c] = nullptr;
+                room = false;
+            }
+        }
+        if (!room) {
+            for (size_t c = 0; c < peers_.size(); ++c)
+                if (scratch[c]) {
+                    core::OnDevice on(peers_[c]->device());
+                    cudaFree(scratch[c]);
+                }
+            basalt::log::warn(s_.area.c_str(), "sparse column-major W_down disabled: no VRAM scratch on the second card");
+            return true;
+        }
+    }
+    if (permute_main) {
         dev_downs.reserve(eligible.size() * (size_t) homes_.main);
         for (int l : eligible) {
             const size_t down_off = fmt_[(size_t) l].down_off;
@@ -464,38 +494,87 @@ bool ExpertTier::init_sparse_down(std::string& err, bool permute) {
         if (!dev_downs.empty()) {
             uint64_t free_b = 0, total_b = 0;
             std::string why;
-            if (!core::device_memory(-1, free_b, total_b, why) || free_b <= down_bytes) {
+            bool room = core::device_memory(-1, free_b, total_b, why) && free_b > down_bytes;
+            if (!room)
                 basalt::log::warn(s_.area.c_str(),
                                   "sparse column-major W_down disabled: insufficient free VRAM (%llu bytes for %zu)",
                                   (unsigned long long) free_b, down_bytes);
-                return true;
-            }
-            size_t max_slots = std::min<size_t>(64, dev_downs.size());
-            max_slots = std::min(max_slots, std::max<size_t>(1, (size_t) ((free_b / 4) / down_bytes)));
-            uint8_t* vram_scratch = nullptr;
-            size_t scratch_bytes = 0;
-            for (size_t slots = max_slots; slots >= 1; slots /= 2) {
-                const size_t bytes = slots * down_bytes;
-                if (cudaMalloc(&vram_scratch, bytes) == cudaSuccess) {
-                    scratch_bytes = bytes;
-                    break;
+            if (room) {
+                size_t max_slots = std::min<size_t>(64, dev_downs.size());
+                max_slots = std::min(max_slots, std::max<size_t>(1, (size_t) ((free_b / 4) / down_bytes)));
+                for (size_t slots = max_slots; slots >= 1; slots /= 2) {
+                    const size_t bytes = slots * down_bytes;
+                    if (cudaMalloc(&vram_scratch, bytes) == cudaSuccess) {
+                        scratch_bytes = bytes;
+                        break;
+                    }
+                    (void) cudaGetLastError();
                 }
-                (void) cudaGetLastError();
+                if (!vram_scratch) {
+                    basalt::log::warn(s_.area.c_str(),
+                                      "sparse column-major W_down disabled: no VRAM scratch for %zu bytes", down_bytes);
+                    room = false;
+                }
             }
-            if (!vram_scratch) {
-                basalt::log::warn(s_.area.c_str(),
-                                  "sparse column-major W_down disabled: no VRAM scratch for %zu bytes", down_bytes);
+            if (!room) {
+                for (size_t c = 0; c < scratch.size(); ++c)
+                    if (scratch[c]) {
+                        core::OnDevice on(peers_[c]->device());
+                        cudaFree(scratch[c]);
+                    }
                 return true;
             }
-            cudaError_t ce = core::permute_mxfp4_down_colmajor_batch(dev_downs.data(), (int) dev_downs.size(), s_.n_embd,
-                                                                     s_.n_ff, vram_scratch, scratch_bytes, nullptr);
-            if (ce == cudaSuccess) ce = cudaStreamSynchronize(nullptr);
-            cudaFree(vram_scratch);
+        }
+    }
+    // the scratch is secured on every card: permute the second card's homes, the main card's, then the RAM copies
+    if (permute_peers) {
+        bool failed = false;
+        for (size_t c = 0; c < peers_.size(); ++c) {
+            cudaError_t ce = cudaSuccess;
+            {
+                core::OnDevice on(peers_[c]->device());
+                std::vector<uint8_t*> downs;
+                for (int l : eligible) {
+                    const size_t down_off = fmt_[(size_t) l].down_off;
+                    for (int e = 0; e < n_expert_; ++e) {
+                        if (home_card(l, e) != (int) c) continue;
+                        if (const uint8_t* b = peers_[c]->slot_ptr(l, e)) downs.push_back(const_cast<uint8_t*>(b) + down_off);
+                    }
+                }
+                if (!downs.empty())
+                    ce = core::permute_mxfp4_down_colmajor_batch(downs.data(), (int) downs.size(), s_.n_embd, s_.n_ff,
+                                                                 scratch[c], down_bytes, nullptr);
+                if (ce == cudaSuccess) ce = cudaStreamSynchronize(nullptr);
+                cudaFree(scratch[c]);
+                scratch[c] = nullptr;
+            }
             if (ce != cudaSuccess) {
                 (void) cudaGetLastError();
-                err = s_.name + ": sparse column-major W_down GPU permute failed (" + cudaGetErrorString(ce) + ")";
-                return false;
+                err = s_.name + ": sparse column-major W_down second-card permute failed (" + cudaGetErrorString(ce) + ")";
+                failed = true;
+                break;
             }
+        }
+        if (failed) {
+            for (size_t c = 0; c < peers_.size(); ++c)
+                if (scratch[c]) {
+                    core::OnDevice on(peers_[c]->device());
+                    cudaFree(scratch[c]);
+                }
+            if (vram_scratch) cudaFree(vram_scratch);
+            return false;
+        }
+    }
+    if (permute_main && !dev_downs.empty()) {
+        cudaError_t ce = core::permute_mxfp4_down_colmajor_batch(dev_downs.data(), (int) dev_downs.size(), s_.n_embd,
+                                                                 s_.n_ff, vram_scratch, scratch_bytes, nullptr);
+        if (ce == cudaSuccess) ce = cudaStreamSynchronize(nullptr);
+        cudaFree(vram_scratch);
+        vram_scratch = nullptr;
+        if (ce != cudaSuccess) {
+            (void) cudaGetLastError();
+            err = s_.name + ": sparse column-major W_down GPU permute failed (" + cudaGetErrorString(ce) + ")";
+            return false;
         }
     }
     if (permute && cover_ > 0) {
@@ -519,9 +598,15 @@ bool ExpertTier::init_sparse_down(std::string& err, bool permute) {
     if (!permute)
         basalt::log::info(s_.area.c_str(), "sparse column-major W_down: %zu/%d layers x %d experts already permuted in the shared region",
                           eligible.size(), n_layers_, n_expert_);
+    else if (homes_.main > 0 && homes_.peer > 0)
+        basalt::log::info(s_.area.c_str(), "sparse column-major W_down: %zu/%d layers x (%d VRAM + %d RAM + %d second-card) experts permuted in %.2f s",
+                          eligible.size(), n_layers_, homes_.main, cover_, homes_.peer, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     else if (homes_.main > 0)
         basalt::log::info(s_.area.c_str(), "sparse column-major W_down: %zu/%d layers x (%d VRAM + %d RAM) experts permuted in %.2f s",
                           eligible.size(), n_layers_, homes_.main, cover_, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    else if (homes_.peer > 0)
+        basalt::log::info(s_.area.c_str(), "sparse column-major W_down: %zu/%d layers x (%d RAM + %d second-card) experts permuted in %.2f s",
+                          eligible.size(), n_layers_, cover_, homes_.peer, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     else
         basalt::log::info(s_.area.c_str(), "sparse column-major W_down: %zu/%d layers x %d experts permuted in %.2f s",
                           eligible.size(), n_layers_, n_expert_, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());

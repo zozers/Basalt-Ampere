@@ -35,7 +35,9 @@ def parse_args(description):
     ap.add_argument("--nvfp4", action="store_true", help="Hy4 BF16 GGUF: use NVFP4 routed experts (Hy4.1 defaults to Q6_K and Q5_K, needs --hf-dir)")
     ap.add_argument("--experts-q5k", metavar="LAYERS", help="Hy4.1 BF16 GGUF: Q5_K, not Q6_K, routed experts in these layers (default 1-16,34-41; none: all Q6_K)")
     ap.add_argument("--dense-q6k", action="store_true", help="with --nvfp4: the attention, shared-expert and dense FFN projections as Q6_K")
-    ap.add_argument("--into", metavar="PACK.basalt", help="with --dspark, --dfly, --drafter or --dmtp: add it to this pack, whose other sections stay as they are")
+    ap.add_argument("--into", metavar="PACK.basalt", help="target pack for --dspark, --dfly, --drafter, --dmtp or --legacy-pack")
+    ap.add_argument("--legacy-pack", action="store_true",
+                    help="with --into PACK --undo-dir DIR: backfill HC8 and Q8_0 projections in a Qwen4 pack")
     ap.add_argument("--undo-dir", metavar="DIR", help="with --into: a new directory for what --roll-back restores")
     ap.add_argument("--roll-back", action="store_true", help="with --into and --undo-dir: restore the pack as it was")
     ap.add_argument("--out", help="the .basalt file to write")
@@ -135,6 +137,10 @@ def parse_args(description):
     ap.add_argument("--dry-run", action="store_true",
                     help="with --gguf (except inkling2): print every section's offset and size without writing the output pack")
     a = ap.parse_args()
+    if a.legacy_pack:
+        if not a.into or not a.undo_dir or any(v != ap.get_default(k) for k, v in vars(a).items()
+                                              if k not in ("legacy_pack", "into", "undo_dir")):
+            ap.error("--legacy-pack takes only --into PACK --undo-dir DIR")
     if a.vision_from and not Path(a.vision_from).is_dir():
         ap.error(f"missing input: {a.vision_from}")
     if a.vision_from and not (a.checkpoint and checkpoint_model_type(Path(a.checkpoint)) == "muse_glimmer"):

@@ -91,7 +91,7 @@ class ServicePrompt:
             """The kwargs a request naming `spelling` renders with, and that prompt (None: the template refuses it)."""
             kwargs = self.thinking_kwargs(effort_kwargs(spelling) if spelling else {})
             try:
-                return kwargs, self.render_text(probe, None, kwargs)[0]
+                return kwargs, self.render_text(probe, None, kwargs)[0] + (self.opening(kwargs, None, None) or "")
             except ValueError:
                 return kwargs, None
 
@@ -200,6 +200,14 @@ class ServicePrompt:
             return False
         return self.dialect.none_effort
 
+    def opening(self, kwargs: dict, tools, force):
+        """What ends the prompt of a reply without thinking: the forced call's opening, else the dialect's own opening
+        of the answer (nothink_opening), else None. A request with thinking keeps `force` for run(). `tools`: every tool
+        the reply may call, the deferred ones too."""
+        if force or kwargs.get("enable_thinking", True) is not False:
+            return force
+        return self.dialect.nothink_opening(tools) or None
+
     def minimal_off(self, kwargs: dict) -> dict:
         """`minimal` as thinking off, for a template without that level."""
         if kwargs.get("reasoning_effort") != "minimal" or self.dialect.minimal_effort:
@@ -220,6 +228,7 @@ class ServicePrompt:
         text around them as the reference processor's are. `force` (frontend.forced_call): with thinking off, the
         forced call's opening ends the prompt, as a generation reads it."""
         kwargs = self.thinking_kwargs(kwargs)
+        force = self.opening(kwargs, tools, force)
         prompt, plain, cuts = self.render_text(messages, tools, kwargs)
         if videos is not None:
             prompt, plain, cuts = self._splice_videos(prompt, plain, cuts, videos)
@@ -294,6 +303,7 @@ class ServicePrompt:
         connection may name as an image; without one, the remote policy."""
         self.embeddings.path = None
         kwargs = self.thinking_kwargs(kwargs)
+        force = self.opening(kwargs, tools, force)
         try:
             return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources)
         except BaseException:
@@ -341,7 +351,9 @@ class ServicePrompt:
         """Count even an over-context prompt. No generation will consume the embeddings."""
         self.embeddings.path = None
         try:
-            return len(self._prompt_ids(messages, tools, self.thinking_kwargs(kwargs), force, image_access, media))
+            kwargs = self.thinking_kwargs(kwargs)
+            force = self.opening(kwargs, tools, force)
+            return len(self._prompt_ids(messages, tools, kwargs, force, image_access, media))
         finally:
             self.drop_embeddings()
 

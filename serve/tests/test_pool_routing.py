@@ -322,6 +322,37 @@ class PoolRouting(Base):
         self.router.leave(named)
         self.router.leave(followup)
 
+    def test_pool_balance_spreads_a_shared_head(self):
+        primary = self.svcs["A"]
+        replica = self.router.pools[primary][1]
+        primary.engine.batch, replica.engine.batch = 4, 4   # replicas that serve four requests at once
+        head = "Agent system prompt and tool definitions shared by every task. " * 80   # past POOL_PREFIX_CHARS
+
+        def join(task, head=head):
+            turn = self.router.join(primary, generation=True, prefix=head + task)
+            self.assertTrue(self.router.wait(turn, 5))
+            return turn
+
+        # Off (the default): every prompt matches the warm replica, which keeps them while it has room.
+        turns = [join(f"Task {n}.") for n in range(4)]
+        self.assertEqual([t.replica for t in turns], [primary] * 4)
+        for turn in turns:
+            self.router.leave(turn)
+        # pool-balance 0: each turn goes to the least busy replica, so four tasks split two and two.
+        primary.pool_balance = 0
+        turns = [join(f"Task {n}.") for n in range(4)]
+        self.assertEqual(sorted(id(t.replica) for t in turns).count(id(primary)), 2)
+        self.assertEqual(sum(t.replica is replica for t in turns), 2)
+        for turn in turns:
+            self.router.leave(turn)
+        # pool-balance 1: the warm replica may run one more than its sibling before the turn moves.
+        primary.pool_balance = 1
+        turns = [join(f"Task {n}.", head[::-1]) for n in range(3)]   # a head no replica has read yet
+        self.assertEqual([t.replica for t in turns], [primary, primary, replica])
+        for turn in turns:
+            self.router.leave(turn)
+        primary.pool_balance = None
+
     def test_turn_avoids_a_replica_reading_a_prompt(self):
         primary, replica = self.router.pools[self.svcs["A"]]
         primary.engine.batch = replica.engine.batch = 2

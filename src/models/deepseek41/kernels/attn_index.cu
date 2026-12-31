@@ -35,6 +35,7 @@
 #include <atomic>
 #include <cfloat>
 #include <cmath>
+#include <cstdlib>
 
 // One translation unit on purpose.  A .cu file is one CUDA module, and a module loads as a whole at the first use of
 // any of its kernels (the engine loads kernels lazily).  The .cuh parts are this file's sections by role, included
@@ -73,6 +74,7 @@ void rope_freq_table(const RopeParams& p, float* out) {
 #include "attn_index_score.cuh"
 #include "attn_index_topk.cuh"
 #include "attn_index_batch.cuh"
+#include "attn_index_tc.cuh"   // after the batch part: its dispatcher wants device_sms()
 
 namespace basalt::models::deepseek41 {
 
@@ -199,6 +201,15 @@ struct IdxWs {
 // Both decode and prefill consume the row format written by put_idx.
 void score_rows(const IndexerArgs& a, const IdxWs& w, const int32_t* pos, int n_tokens, int n_blk,
                 float w_scale, cudaStream_t s) {
+#if BASALT_CUDA_CC >= 80 && BASALT_CUDA_CC < 100
+    // The Ampere tensor-core scorer takes the Fp16 key rows (and the Fp8 ones when BASALT_IDX_TC_F8 asks for them).
+    // BASALT_IDX_SCALAR=1 forces the scalar loop, as do row counts under one mma tile and a launch the driver
+    // refuses; the scalar loop below stays the fallback of record and is what it runs when this returns false.
+    if (idx_mma_wanted(a) && run_score_mma(a, w.iq, w.iw, pos, n_tokens, n_blk, w_scale,
+                                           a.mode == IndexMode::Level2 ? w.blk_ok : nullptr, w.scores, s)) {
+        return;
+    }
+#endif
     const dim3 grid(std::min((a.n_comp + 127) / 128, kScoreBlocks), n_tokens);
     auto kernel = idx_score_kernel<CacheFormat::Fp16>;
 #if BASALT_CUDA_CC < 100
@@ -256,6 +267,14 @@ void top_rows(const float* scores, int n, int K, int32_t* out, int out_ld, int32
 }
 
 size_t top_rows_workspace_bytes(int max_rows) { return sel_bytes(max_rows); }
+
+// top_rows's selection on the 12-bit histogram kernel, launched as the prompt path launches it (one block per
+// token, the call's positions): the parity test's hook to run both kernels over identical scores.
+void top_rows12(const float* scores, int n, int K, int32_t* out, int out_ld, int32_t* out_n, const int32_t* pos,
+                int n_tokens, int ratio, void* stream) {
+    cudaStream_t s = as_stream(stream);
+    topk_kernel12<<<n_tokens, kTopkThreads, 0, s>>>(scores, n, K, out, out_ld, out_n, pos, ratio, 0);
+}
 
 void indexer_weights(const IndexerArgs& a, const float* x, int n_tokens, void* workspace, void* stream) {
     if (n_tokens < 1 || n_tokens > kMaxT || a.n_comp < 1) basalt::throw_invalid("indexer_weights: bad args");
@@ -437,7 +456,13 @@ void indexer_select_batch(const IndexerArgs& a, const float* qr, const float* x,
                                                       kMaxCandBlocks, a.cand_n, pos, a.ratio, a.block_size);
         check_launch("cand_blocks");
     }
-    topk_kernel<<<n_tokens, kTopkThreads, 0, s>>>(w.scores, a.n_comp, kTopK, a.out_ids, kTopK, a.out_n, pos, a.ratio, 0);
+    {
+        static const bool topk12 = [] { const char* e = std::getenv("BASALT_TOPK12"); return e && e[0] != '0'; }();
+        if (topk12)
+            topk_kernel12<<<n_tokens, kTopkThreads, 0, s>>>(w.scores, a.n_comp, kTopK, a.out_ids, kTopK, a.out_n, pos, a.ratio, 0);
+        else
+            topk_kernel<<<n_tokens, kTopkThreads, 0, s>>>(w.scores, a.n_comp, kTopK, a.out_ids, kTopK, a.out_n, pos, a.ratio, 0);
+    }
     check_launch("idx_topk");
 }
 

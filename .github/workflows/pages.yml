@@ -4,8 +4,10 @@ on:
   push:
     branches: [ampere-sm86]
     paths:
+      - "docs/index.html"
       - "docs/bench/**"
       - "docs/ampere-community/**"
+      - "docs/community/runs/**"
       - "docs/ampere-benchmarks.md"
       - "tools/check_benchmarks.py"
       - "tools/build_ampere_bench_index.py"
@@ -34,11 +36,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Validate runs and build Ampere benchmark index
+      - name: Validate runs and build Ampere + reference benchmark indexes
         run: |
-          mkdir -p docs/ampere-community/runs
+          mkdir -p docs/ampere-community/runs docs/ampere-community/ada-ref/runs
           python3 tools/check_benchmarks.py docs/ampere-community
-          python3 tools/build_ampere_bench_index.py --dir docs/ampere-community --out docs/ampere-community/index.json
+          python3 tools/build_ampere_bench_index.py --dir docs/ampere-community --out docs/ampere-community/index.json --release-tags origin
+          python3 tools/check_benchmarks.py docs/ampere-community/ada-ref
+          python3 tools/build_ampere_bench_index.py --dir docs/ampere-community/ada-ref --out docs/ampere-community/ada-index.json
+          python3 tools/build_ampere_bench_index.py --reference-blackwell docs/community --ampere-dir docs/ampere-community --out docs/ampere-community/blackwell-index.json
           touch docs/.nojekyll
 
       - name: Configure Pages

@@ -454,11 +454,11 @@ int main() {
              {"blk.0.exp_probs_b_vl.bias", 8, "expected F32 (type 0)"},
              {"output_norm.weight", 8, "expected F32 (type 0)"},
              {"blk.0.ffn_gate_inp.weight", 8, "expected F32 (type 0) or BF16 (type 30)"},
-             {"blk.0.attn_compressor_kv.weight", 8, "expected BF16 (type 30)"},
-             {"blk.0.attn_compressor_gate.weight", 0, "expected BF16 (type 30)"},
-             {"blk.0.indexer.attn_k.weight", 8, "expected BF16 (type 30)"},
-             {"blk.0.indexer.attn_q_b.weight", 0, "expected BF16 (type 30)"},
-             {"blk.0.indexer.proj.weight", 8, "expected BF16 (type 30)"},
+             {"blk.0.attn_compressor_kv.weight", 0, "expected BF16 (type 30) or Q8_0 (type 8)"},
+             {"blk.0.attn_compressor_gate.weight", 0, "expected BF16 (type 30) or Q8_0 (type 8)"},
+             {"blk.0.indexer.attn_k.weight", 0, "expected BF16 (type 30) or Q8_0 (type 8)"},
+             {"blk.0.indexer.attn_q_b.weight", 0, "expected BF16 (type 30) or Q8_0 (type 8)"},
+             {"blk.0.indexer.proj.weight", 0, "expected BF16 (type 30) or Q8_0 (type 8)"},
          }) {
         Spec sp;
         sp.tensors = std::string(R"({"token_embd.weight":{"type_id":14,"shape":[256,4],"offset":0,"bytes":32},")") +

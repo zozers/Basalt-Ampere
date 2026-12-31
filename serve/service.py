@@ -48,6 +48,16 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         self.monitor = primary.monitor
         self.request_ctx = primary.request_ctx
 
+    def _written_opening(self, ids, tools) -> str | None:
+        """The dialect's opening of an answer without thinking (nothink_opening), when the prompt ends with it."""
+        opening = self.dialect.nothink_opening(tools)
+        if not opening:
+            return None
+        if isinstance(ids, PromptText):
+            return opening if ids.tail == self.dialect.nothink_lead + opening else None
+        tail = self.tok.encode(self.dialect.nothink_lead + opening, parse_special=True)
+        return opening if tail and list(ids[-len(tail):]) == tail else None
+
     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None, session=None,
             live=None, stream_tools: bool = True, pin_session: bool = False, on_taken=None) -> Iterator[tuple[str, object]]:
         """Yield ("event", Event) as text arrives, ("ping", None) as heartbeat, then ("done", {...}).
@@ -60,6 +70,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         comes before it asks the KV pool for room — so a request that ends before a token never runs it."""
         if live is not None:
             live.thinking = bool(thinking)
+        if not thinking and not force:
+            # thinking off without a forced call: where prepare ended the prompt with the dialect's own opening of the
+            # answer, the parser and the grammar read it as they read a forced call's
+            force = self._written_opening(ids, tools)
         spec = (sampling or {}).get(GRAMMAR_KEY)
         if not thinking and self.grammar_engine and (self.dialect.thinks_in_blocks or (
                 (self.dialect.grammar_bans_thinking or (force and self.dialect.closes_message_for_call))

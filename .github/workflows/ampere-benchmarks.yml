@@ -35,11 +35,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Validate Ampere community runs
+      - name: Validate Ampere and Ada reference community runs
         run: |
-          mkdir -p docs/ampere-community/runs
+          mkdir -p docs/ampere-community/runs docs/ampere-community/ada-ref/runs
           python3 tools/check_benchmarks.py docs/ampere-community
           python3 tools/build_ampere_bench_index.py --dir docs/ampere-community --dry-run
+          python3 tools/check_benchmarks.py docs/ampere-community/ada-ref
+          python3 tools/build_ampere_bench_index.py --dir docs/ampere-community/ada-ref --dry-run
+          python3 tools/build_ampere_bench_index.py --reference-blackwell docs/community --ampere-dir docs/ampere-community --dry-run
 
       - name: Run index builder unit tests
         run: python3 -m unittest discover -s tools -p 'test_build_ampere_bench_index.py' -v

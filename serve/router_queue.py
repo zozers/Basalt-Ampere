@@ -30,7 +30,7 @@ def prefix_length(prompt: str, previous: str) -> int:
 
 class Turn:
     """A request's place: waiting in the queue, then granted until it leaves. A preload holds nothing once granted."""
-    __slots__ = ("svc", "state", "error", "holds", "at", "replica", "generation", "forced", "session", "prefix")
+    __slots__ = ("svc", "state", "error", "holds", "at", "replica", "generation", "forced", "session", "prefix", "request_id")
 
     def __init__(self, svc, holds: bool = True, *, generation: bool = False, session: bytes | None = None, prefix: str = "",
                  forced: bool = False, at: float | None = None):
@@ -39,6 +39,7 @@ class Turn:
         self.replica, self.generation, self.session = svc, generation, session
         self.forced = forced
         self.prefix = prefix[:POOL_PREFIX_CHARS]
+        self.request_id = None
 
 
 def load_failure(name: str, e: Exception) -> Exception:
@@ -85,7 +86,7 @@ class RouterQueue:
                     # while a card that reads nothing has room
                     preferred = candidate
             turn.replica = least
-            if preferred is not None and self._affinity_takes(preferred, least):
+            if preferred is not None and self._affinity_takes(preferred, least, getattr(turn.svc, "pool_balance", None)):
                 turn.replica = preferred
             if turn.session:
                 if new_session:
@@ -110,10 +111,14 @@ class RouterQueue:
         if turn.svc in self.active:
             self.active.move_to_end(turn.svc)          # the most recently used
 
-    def _affinity_takes(self, preferred, least) -> bool:
+    def _affinity_takes(self, preferred, least, balance=None) -> bool:
         """Whether the replica a session or a prompt head prefers takes the turn from the least loaded one. It does
         while it has a free slot; once it is full the turn goes to a sibling with room. A turn is granted only while
-        some replica has room (`_has_slot`), so it is never bound to a full card while another one idles."""
+        some replica has room (`_has_slot`), so it is never bound to a full card while another one idles. With `balance`
+        (--pool-balance N) the preferred replica also gives the turn up once it runs more than N requests beyond the
+        least loaded one, so that prompts sharing a long head do not all stay on one card."""
+        if balance is not None and self.in_flight[preferred] - self.in_flight[least] > balance:
+            return False
         if self.in_flight[preferred] < self._replica_slots(preferred):
             return True
         return self.in_flight[least] >= self._replica_slots(least)
